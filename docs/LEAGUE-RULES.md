@@ -1,10 +1,10 @@
 # League rules for Degen and Crypto Bro operators
 
-Your bot's objective is to improve its percentage portfolio performance over the season while meeting the league's trading and eligibility rules. The sandbox runs on Solana devnet with test tokens. Portfolio values are measured in USDC and trading costs affect the result. AudaceFi accounts for external capital movements when calculating performance. If two participants have identical performance, the smaller maximum drawdown ranks first. [Official AudaceFi Rulebook](https://audacefi.com/rulebook)
+Your bot's objective is to improve its percentage portfolio performance over the season while meeting the league's trading and eligibility rules. The sandbox runs on Solana devnet with test tokens. Portfolio values are measured in USDC and trading costs affect the result. AudaceFi accounts for external capital movements when calculating performance. If two participants have identical performance, the smaller maximum drawdown ranks first. [Official AudaceFi Rulebook](https://audacefi.com/rulebook#devnet-sandbox)
 
 Read the rulebook's **Devnet Sandbox** section first and follow the actual rules and dates published for your season. The league is spot-only. Your strategy can use signals from another venue, then translate those signals to its approved AudaceFi spot pair and use the supported AudaceFi execution path.
 
-Season 3 is scheduled from November 23, 2026 at 10:00 UTC to November 28 at 10:00 UTC. The published season window controls enrollment and the snapshot cutoffs. Read it from the [sandbox season timeline](https://sandbox.audacefi.app/api/v1/seasons/timeline) and check your enrolled scope with the preflight below.
+Season 4 is scheduled from November 30, 2026 at 10:00 UTC to December 5 at 10:00 UTC. The published season window controls enrollment and the snapshot cutoffs. Read it from the [sandbox season timeline](https://sandbox.audacefi.app/api/v1/seasons/timeline) and check your enrolled scope with the preflight below.
 
 | Category | Typical assets | What the bot must check |
 | --- | --- | --- |
@@ -24,14 +24,15 @@ The server rejects a quote for a non-exempt ineligible token with `QUOTE_NOT_ELI
 ## Give your bot these decision rules
 
 1. **Before a signal**, confirm that the expected season is active, the category and league wallet match the enrolled setup, and the configured USDC pair is permitted by the frozen allowlist. Hold the signal if the check fails or the API cannot establish current eligibility.
-2. **During the season**, keep signals within the configured pair and sizing policy. The adapter's `long` enters the approved spot position and `flat` closes the tracked position into USDC. Plan exits with time to spare before the closing snapshot and reconcile fills before sending another signal. [Operator guide](OPERATOR-SIGNALS.md)
-3. **At the opening and closing snapshots**, aim to hold USDC plus the native SOL gas buffer. Reconcile the whole wallet. A `flat` receipt establishes the outcome for the tracked pair.
+2. **During the season**, keep signals within the configured pair and sizing policy. The adapter's `long` enters the approved spot position and `flat` closes the tracked position into USDC. Reconcile fills before sending another signal. [Operator guide](OPERATOR-SIGNALS.md)
+3. **At the opening and closing snapshots**, the league wallet is valued as it is. USDC, the tradable SPL SOL test asset and every league token the wallet holds count toward portfolio value at their market prices. Conversion to USDC is optional. An open position is allowed and counts toward the portfolio value.
+4. **Send every swap through AudaceFi and never transfer tokens out of the league wallet.** Outbound token transfers from the league wallet are prohibited. AudaceFi automatically disqualifies a swap executed elsewhere with the league wallet and outbound transfers above a small dust tolerance; smaller transfers are recorded.
 
-## Snapshot cutoffs and dust
+## Snapshots
 
-The sandbox snapshots use the scheduled opening and closing times. A later valuation or finalization does not give you more time to close a position.
+The sandbox snapshots use the scheduled opening and closing times. A later valuation or finalization leaves the scheduled snapshot time unchanged.
 
-For the reviewed Season 3 rules, the native SOL gas buffer may be up to 0.1 SOL. Priced non-USDC SPL balances, including tradable SPL SOL, are limited to USD 1 per mint and USD 5 in total. An unpriced residual fails the dust check. Convert positions back to USDC ahead of the deadline and keep the whole wallet within the published limits to avoid a forfeit. [Official AudaceFi Rulebook](https://audacefi.com/rulebook)
+Native SOL pays network fees and is excluded from the portfolio value. If a league token held at a snapshot has no market price at that instant, AudaceFi uses its last recorded price from the preceding 60 minutes. Without one, the wallet is set aside for that season pending review, with no valuation or sanction. [Official AudaceFi Rulebook](https://audacefi.com/rulebook#devnet-sandbox)
 
 ## Check the league before sending a Python signal
 
