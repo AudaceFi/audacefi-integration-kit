@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.5
+
+- Update the league guide for Season 4. The league wallet is valued as it is at the opening and closing snapshots. The USDC-only requirement, snapshot dust limits, and 0.1 native SOL ceiling have been removed. Open positions are allowed at both snapshots, and converting to USDC before a snapshot remains compliant.
+- Document the rule of play. Every swap goes through AudaceFi, and outbound token transfers from the league wallet are prohibited. AudaceFi automatically disqualifies external swaps and outbound transfers above a small dust tolerance; smaller transfers are recorded.
+- Document the price fallback for tokens held at a snapshot and how wallets with unavailable prices are handled.
+
 ## 1.2.4
 
 - Document the HTTP 409 `CLOSE_UNSENT_PREDATES_DURABLE_RECORD` refusal for intents whose player signature the official API recorded before `2026-09-25T00:00Z`. Treat the outcome as unknown, reconcile it from the chain using the operation's own evidence, and escalate.
