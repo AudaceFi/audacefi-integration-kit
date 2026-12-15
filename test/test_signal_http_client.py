@@ -2,6 +2,7 @@ import http.client
 import json
 import sys
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -19,7 +20,9 @@ RANKED_RECEIPT = {
     "status": "ranked", "ranked": True, "simulatedFeeBps": 20, "positionAfterRaw": "100",
     "signalId": "event-0001", "sequence": 1,
     "operationKey": "a" * 64, "intentId": "-".join(("00000001", "0000", "4000", "8000", "000000000000")),
-    "txid": "3" * 88,
+    "txid": "3" * 88, "seasonId": str(uuid.UUID(int=4)), "accountId": str(uuid.UUID(int=3)),
+    "division": "A", "rank": 1, "asOf": "2026-01-01T10:00:00.000Z",
+    "amountInRaw": "1000", "amountOutRaw": "100", "feeRaw": "2",
 }
 
 
@@ -137,9 +140,10 @@ class SignalHttpClientTest(unittest.TestCase):
         self.connection.close.assert_called_once_with()
 
     def test_reports_pending_and_busy_without_retrying(self):
-        self.assertEqual(self.send(stub_response(200, {"status": "ranking-pending", "ranked": False,
-                                                       "signalId": "event-0001", "sequence": 1})),
-                         SignalReply("ranking-pending"))
+        pending = {"status": "ranking-pending", "ranked": False, "operationKey": "a" * 64,
+                   "signalId": "event-0001", "sequence": 1}
+        self.assertEqual(self.send(stub_response(200, {**pending, "detail": "private"})),
+                         SignalReply("ranking-pending", receipt=pending))
         self.assertEqual(self.send(stub_response(429, {"status": "rejected", "code": "SIGNAL_IN_PROGRESS"},
                                                   **{"Retry-After": "1"})), SignalReply("busy", 1))
         self.assertEqual(self.connection.request.call_count, 2)
@@ -149,6 +153,17 @@ class SignalHttpClientTest(unittest.TestCase):
                    "sequence": 1, "operationKey": "7" * 64}
         self.assertEqual(self.send(stub_response(200, receipt)), SignalReply("review-required", receipt=receipt))
         self.assertEqual(self.connection.request.call_count, 1)
+
+    def test_unranked_requires_operation_identity_and_sanitizes_closure(self):
+        partial = {"ranked": False, "signalId": "event-0001", "sequence": 1}
+        for status in ("review-required", "ranking-pending", "finality-pending", "closed-unranked"):
+            self.assertEqual(self.send(stub_response(200, {**partial, "status": status})), SignalReply("unknown"))
+        valid = {**partial, "operationKey": "f" * 64, "status": "closed-unranked", "reason": "unsent",
+                 "positionAfterRaw": "0"}
+        self.assertEqual(self.send(stub_response(200, {**valid, "detail": "private"})),
+                         SignalReply("closed-unranked", receipt=valid))
+        for change in ({"reason": "other"}, {"positionAfterRaw": str(2**64)}, {"intentId": 2}, {"txid": ""}):
+            self.assertEqual(self.send(stub_response(200, {**valid, **change})), SignalReply("unknown"))
 
     def test_scope_discovery_and_mismatch_never_resubmit(self):
         self.connection.getresponse.return_value = stub_response(200, {"runScope": SCOPE})
@@ -173,9 +188,23 @@ class SignalHttpClientTest(unittest.TestCase):
             {**RANKED_RECEIPT, "sequence": 2},
             {**RANKED_RECEIPT, "positionAfterRaw": "18446744073709551616"},
             {**RANKED_RECEIPT, "txid": ""},
+            {**RANKED_RECEIPT, "rank": 0},
+            {**RANKED_RECEIPT, "feeRaw": "1"},
+            {**RANKED_RECEIPT, "amountOutRaw": "99"},
+            {**RANKED_RECEIPT, "accountId": None},
+            {**RANKED_RECEIPT, "seasonId": None},
         ):
             with self.subTest(receipt=receipt):
                 self.assertEqual(self.send(stub_response(200, receipt)), SignalReply("unknown"))
+
+    def test_flat_checks_the_gross_usdc_fee_and_discards_unknown_fields(self):
+        self.payload = prepare(side="flat", target_bps=0)
+        flat = {**RANKED_RECEIPT, "amountInRaw": "100", "amountOutRaw": "998", "positionAfterRaw": "0"}
+        self.assertEqual(self.send(stub_response(200, {**flat, "detail": "private"})),
+                         SignalReply("ranked", receipt=flat))
+        for change in ({"positionAfterRaw": "1"}, {"feeRaw": "3"}, {"amountOutRaw": str(2**64 - 1)}):
+            with self.subTest(change=change):
+                self.assertEqual(self.send(stub_response(200, {**flat, **change})), SignalReply("unknown"))
 
     def test_untrusted_responses_never_return_details_or_trigger_a_redirect(self):
         response_cases = (

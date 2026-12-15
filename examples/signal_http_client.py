@@ -1,6 +1,7 @@
 """Send one prepared signal to the local AudaceFi signal receiver."""
 
 from contextlib import closing
+from datetime import datetime
 import http.client
 import json
 import re
@@ -62,21 +63,72 @@ def prepare_strategy_transition(instrument: str, symbol_map: Mapping[str, str], 
     return None if current == previous else payload
 
 
-def _has_ranked_receipt(result: dict) -> bool:
-    position = result.get("positionAfterRaw")
-    if (type(result.get("simulatedFeeBps")) is not int or result["simulatedFeeBps"] != 20
-            or not isinstance(position, str) or not re.fullmatch(r"0|[1-9][0-9]{0,19}", position)
-            or int(position) > 2**64 - 1):
+_UUID = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+_RANKED_FIELDS = (
+    "status", "ranked", "signalId", "sequence", "operationKey", "intentId", "txid", "seasonId", "accountId",
+    "division", "rank", "asOf", "amountInRaw", "amountOutRaw", "feeRaw", "positionAfterRaw", "simulatedFeeBps",
+)
+
+
+def _raw_units(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"0|[1-9][0-9]{0,19}", value)) and int(value) < 2**64
+
+
+def _signature(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{64,88}", value):
         return False
-    for name, pattern in (
-        ("operationKey", r"[a-f0-9]{64}"),
-        ("intentId", r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"),
-        ("txid", r"[1-9A-HJ-NP-Za-km-z]{64,88}"),
-    ):
-        value = result.get(name)
-        if not isinstance(value, str) or not re.fullmatch(pattern, value):
-            return False
-    return True
+    number = 0
+    for char in value:
+        number = number * 58 + "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".index(char)
+    leading_zeroes = len(value) - len(value.lstrip("1"))
+    return leading_zeroes + (number.bit_length() + 7) // 8 == 64
+
+
+def gateway_receipt(result: dict, signal: dict) -> dict | None:
+    """Validate terminal and pending replies. Only return the fields defined for that status."""
+    status = result.get("status")
+    if (result.get("signalId") != signal["id"] or type(result.get("sequence")) is not int
+            or result["sequence"] != signal["sequence"]
+            or not isinstance(result.get("operationKey"), str) or not re.fullmatch(r"[a-f0-9]{64}", result["operationKey"])
+            or ("intentId" in result and (not isinstance(result["intentId"], str)
+                                          or not _UUID.fullmatch(result["intentId"])))
+            or ("txid" in result and not _signature(result["txid"]))):
+        return None
+    if status in ("finality-pending", "ranking-pending", "review-required", "closed-unranked"):
+        if result.get("ranked") is not False:
+            return None
+        fields = ("status", "ranked", "signalId", "sequence", "operationKey", "intentId", "txid")
+        if status == "closed-unranked":
+            if (result.get("reason") not in ("unsent", "abandoned", "failed", "independent-exit")
+                    or not _raw_units(result.get("positionAfterRaw"))):
+                return None
+            fields += ("reason", "positionAfterRaw")
+        return {key: result[key] for key in fields if key in result}
+    if (status != "ranked" or result.get("ranked") is not True
+            or signal.get("side") not in ("long", "flat")
+            or type(result.get("simulatedFeeBps")) is not int or result["simulatedFeeBps"] != 20
+            or "txid" not in result or "intentId" not in result
+            or not all(isinstance(result.get(k), str) and _UUID.fullmatch(result[k])
+                       for k in ("accountId", "seasonId"))
+            or type(result.get("rank")) is not int or not 1 <= result["rank"] <= 10**12
+            or result.get("division") not in ("A", "B", "C")):
+        return None
+    as_of = result.get("asOf")
+    if not isinstance(as_of, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", as_of):
+        return None
+    try:
+        datetime.fromisoformat(as_of)
+    except ValueError:
+        return None
+    if not all(_raw_units(result.get(k)) for k in ("amountInRaw", "amountOutRaw", "feeRaw", "positionAfterRaw")):
+        return None
+    amount_in, amount_out, fee = (int(result[k]) for k in ("amountInRaw", "amountOutRaw", "feeRaw"))
+    entering = signal["side"] == "long"
+    gross_usdc = amount_in if entering else amount_out + fee
+    if (not amount_in or not amount_out or gross_usdc >= 2**64 or fee != gross_usdc * 20 // 10_000
+            or result["positionAfterRaw"] != (result["amountOutRaw"] if entering else "0")):
+        return None
+    return {key: result[key] for key in _RANKED_FIELDS}
 
 
 def _receiver(port: int, token: str):
@@ -147,18 +199,8 @@ def send_signal(payload: bytes, *, port: int, token: str, run_scope: str) -> Sig
                 return SignalReply("unknown")
             status = result.get("status")
             if response.status == 200:
-                if (result.get("signalId") != signal["id"] or type(result.get("sequence")) is not int
-                        or result["sequence"] != signal["sequence"]):
-                    return SignalReply("unknown")
-                if (status == "ranked" and result.get("ranked") is True and _has_ranked_receipt(result)
-                        and (result["positionAfterRaw"] == "0") == (signal["side"] == "flat")):
-                    return SignalReply("ranked", receipt=result)
-                if status in ("finality-pending", "ranking-pending", "review-required") and result.get("ranked") is False:
-                    operation_key = result.get("operationKey")
-                    receipt = result if isinstance(operation_key, str) and re.fullmatch(r"[a-f0-9]{64}", operation_key) else None
-                    return SignalReply(status, receipt=receipt)
-                if status == "closed-unranked" and result.get("ranked") is False:
-                    return SignalReply(status, receipt=result)
+                receipt = gateway_receipt(result, signal)
+                return SignalReply(status, receipt=receipt) if receipt else SignalReply("unknown")
             if response.status == 429 and result == {"status": "rejected", "code": "SIGNAL_IN_PROGRESS"}:
                 retry_after = response.getheader("Retry-After", "")
                 if re.fullmatch(r"[1-9][0-9]?", retry_after) and int(retry_after) <= 60:

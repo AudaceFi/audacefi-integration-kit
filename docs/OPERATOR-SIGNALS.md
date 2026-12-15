@@ -4,13 +4,17 @@ An external strategy sends a small signal to the kit. The kit turns an approved 
 
 Use the [league rules guide](LEAGUE-RULES.md) to give the strategy the competition objective, snapshot valuation and category rules. Its Python preflight checks the season, wallet and pair against the API before the strategy emits a signal.
 
-## Season 3 and the official gateway
+## Official gateway requirements
 
-The official `signal:live` and `signal:http` targets require the AudaceFi-issued deployment profile and signed approval. That package is pending. The [Degen validation procedure](ADAPTER.md#degen-validation-operator) covers isolated qualification before enabling the official target.
+The official `signal:live` and `signal:http` targets require an AudaceFi-issued deployment profile and signed approval. Use the [offline preview](SIGNAL-PILOT.md) and [setup discovery](LEAGUE-RULES.md#discover-your-setup) until the deployment is qualified and you have that package. See the [isolated validation procedure](ADAPTER.md#degen-validation-operator).
 
-`runTradingBot` and `runAiAgent` are the lower-level TypeScript entry points for a qualified API and durable server submission. The Season 3 sandbox bench can supply cluster, program and mint mapping data through `GET /v1/devnet/bench`. A write target also needs independently verified program and fee information. The kit's official proxy adapter expects a reviewed 20 bps program and an account response confirming `read` and `execute` scopes. As checked on November 22, 2026, the Season 3 deployment serves the 10 bps direct-swap program and lacks that scope response and the per-intent ranked-evidence route. The kit's direct TypeScript flow needs deployment qualification before operators can use it for ranked Season 3 execution.
+| Before a ranked run | If you cannot verify it |
+| --- | --- |
+| Your account, enrolled league wallet and a current key with both `read` and `execute` | Check the account and key settings. A successful GET proves read access only. |
+| Independently verified 20 bps spot program, current signed approval and opening snapshot | Hold the signal. Program and mint data from `GET /v1/devnet/bench` alone cannot certify fees or authorization. |
+| The proxy confirms the current credential's scopes, supports exact input binding on replay, and provides per-intent ranking evidence | Keep the official gateway disabled if the deployment lacks these capabilities. Never infer a rank from submission or a balance change. |
 
-For Season 3 onboarding, use the [league wallet guide](CONNECTING.md#link-and-enroll-a-league-wallet) and run the [read-only preflight](LEAGUE-RULES.md#check-the-league-before-sending-a-python-signal) once the enrolled season is active. Keep strategy execution on a compatible, separately qualified target.
+`runTradingBot` and `runAiAgent` are lower-level TypeScript helpers for a separately qualified durable deployment. The standard client accepts `apiBasePath: "/api"` for reads. Proxy writes require the official guarded client. Never switch endpoints or bypass the gateway to work around a refusal.
 
 ## Set up your AudaceFi operator
 
@@ -49,6 +53,8 @@ export default {
 ```
 
 The `pair` defines `symbol`, `assetMint`, `maxEntryBps`, `maxPositionRaw`, `exitAttempts` and `minimumFlatOutRaw`. The official gateway requires `recoveryExit` with `attempts` and a separately approved `minimumOutRaw` at or below the ordinary floor. The two attempt counts together must be at most ten. Budget one entry plus both kinds of exits, with at least `(exitAttempts + recoveryExit.attempts) × maxPositionRaw` in the asset budget. Amount and budget fields use decimal strings in each token's raw units. Keep one journal per strategy and wallet. The supervised recovery command can access the capacity reserved for it, subject to the same target, balance, signature and submission checks.
+
+The example budgets one round trip. A completed exit does not restore the journal's spent slots or input budgets. For repeated cycles, approve cumulative operation and input limits in advance, including exit capacity for every planned entry. Keep the original journal across restarts. Never clear it or start a new one to bypass a limit or unresolved trade.
 
 Official activation requires a qualified deployment and an approval package issued by AudaceFi. The public kit includes an offline preview and the integration interfaces. Use the independently verified release package for `officialApproval.issuerPublicKey`, `expectedEvidence` and `deploymentDigest`. The kit exports `officialApprovalDeploymentDigest(expectedEvidence)` for matching the evidence manifest. Use `officialApproval.read(signal)` for the current signed approval and `officialApproval.isCurrent(payload, signal)` for its live status through the issuer channel. Each approval callback, including `assertOfficialTarget(signal)`, gets an abort signal and a five-second deadline. Keep callbacks asynchronous, read-only and abort-aware. The gateway checks signed evidence and current approval before writes. AudaceFi's server authorization remains a separate control.
 

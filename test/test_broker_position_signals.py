@@ -1,5 +1,8 @@
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +17,19 @@ SIGNAL = {"signal_id": "position-event-01", "sequence": 1, "target_bps": 2, "exp
 
 
 class BrokerPositionSignalTest(unittest.TestCase):
+    def test_imports_with_only_the_documented_files_beside_the_bot(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("spot_symbols", "signal_http_client", "broker_position_signals"):
+                shutil.copyfile(examples / f"{name}.py", Path(directory) / f"{name}.py")
+                if name == "spot_symbols":
+                    continue
+                with self.subTest(module=name):
+                    probe = f"import sys; sys.path.insert(0, '.'); import {name}"
+                    result = subprocess.run([sys.executable, "-I", "-B", "-c", probe],
+                                            cwd=directory, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_broker_shapes_produce_the_same_spot_state(self):
         snapshots = (
             alpaca_position([SimpleNamespace(symbol=INSTRUMENT, side="long", qty="0.25")], INSTRUMENT),
