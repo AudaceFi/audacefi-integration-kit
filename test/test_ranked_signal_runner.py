@@ -21,6 +21,20 @@ OFFICIAL_SCOPE = "b" * 64
 SIGNAL_IDS = ("synthetic-long-0001", "synthetic-flat-0002")
 
 
+def ranked_leg(sequence):
+    entering = sequence == 1
+    return {
+        "status": "ranked", "ranked": True, "simulatedFeeBps": 20,
+        "signalId": SIGNAL_IDS[sequence - 1], "sequence": sequence,
+        "operationKey": str(sequence) * 64, "txid": ("3" if entering else "4") * 88,
+        "intentId": str(RUNNER.uuid.UUID(int=sequence)), "accountId": str(RUNNER.uuid.UUID(int=3)),
+        "seasonId": str(RUNNER.uuid.UUID(int=4)), "division": "B", "rank": 3,
+        "asOf": "2026-01-01T10:00:00.000Z", "feeRaw": "2",
+        "amountInRaw": "1000" if entering else "100", "amountOutRaw": "100" if entering else "998",
+        "positionAfterRaw": "100" if entering else "0",
+    }
+
+
 class RecordedInput(BytesIO):
     def close(self):
         if not self.closed:
@@ -29,12 +43,12 @@ class RecordedInput(BytesIO):
 
 
 class SyntheticGateway:
-    def __init__(self, ready, *, complete=False):
+    def __init__(self, ready, *, complete=False, first_reply=None, exit_changes=None):
         responses = [ready]
         if complete:
-            responses += [dict(status="ranked", ranked=True, simulatedFeeBps=20, positionAfterRaw=position,
-                               signalId=identity, sequence=sequence)
-                          for sequence, (identity, position) in enumerate(zip(SIGNAL_IDS, ("100", "0")), 1)]
+            responses += [ranked_leg(1), {**ranked_leg(2), **(exit_changes or {})}]
+        if first_reply is not None:
+            responses.append(first_reply)
         self.stdout = BytesIO(b"".join(json.dumps(response).encode() + b"\n" for response in responses))
         self.stdin = RecordedInput()
         self.returncode = 0
@@ -60,7 +74,7 @@ class RankedRunnerTest(unittest.TestCase):
             "from pathlib import Path\n"
             "import sys\n"
             "sys.path.insert(0, str(Path.cwd()))\n"
-            "for name in ('league_preflight', 'ranked-signal', 'signal_http_client'):\n"
+            "for name in ('league_preflight', 'ranked-signal', 'signal_http_client', 'broker_position_signals'):\n"
             "    import_module(f'examples.{name}')\n"
         )
         result = subprocess.run(
@@ -94,6 +108,60 @@ class RankedRunnerTest(unittest.TestCase):
         self.assertEqual(restarted.stdin.sent, first.stdin.sent)
         self.assertEqual((self.directory / "run-scope").read_bytes(), VALIDATION_SCOPE.encode() + b"\n")
 
+    def test_incomplete_or_inconsistent_ranked_long_never_starts_flat(self):
+        complete = ranked_leg(1)
+        incomplete = [{k: v for k, v in complete.items() if k != missing} for missing in (
+            "txid", "operationKey", "intentId", "accountId", "seasonId", "rank", "division", "asOf",
+            "positionAfterRaw", "feeRaw", "amountInRaw", "amountOutRaw", "simulatedFeeBps",
+        )]
+        incorrect = [{"simulatedFeeBps": 20.0}, {"feeRaw": "0"}, {"rank": True}, {"txid": "3" * 64},
+                     {"positionAfterRaw": "18446744073709551616"}, {"positionAfterRaw": "101"},
+                     {"amountInRaw": "0"}, {"division": "D"}, {"asOf": "2026-02-31T12:00:00.000Z"}]
+        for reply in incomplete + [{**complete, **change} for change in incorrect]:
+            with self.subTest(reply=reply):
+                gateway = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE}, first_reply=reply)
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaisesRegex(RuntimeError, "ranked receipt"):
+                    self.run_example(gateway)
+                self.assertIn("original journal", errors.getvalue())
+                self.assertEqual(len(gateway.stdin.sent.splitlines()), 1)
+                self.assertTrue((self.directory / "long.json").exists())
+                self.assertFalse((self.directory / "flat.json").exists())
+
+    def test_inconsistent_exit_requires_review_and_keeps_both_signals(self):
+        long = ranked_leg(1)
+        for field in ("accountId", "seasonId", "intentId", "operationKey", "txid", "amountInRaw"):
+            with self.subTest(field=field):
+                value = (str(RUNNER.uuid.UUID(int=42)) if field in ("accountId", "seasonId")
+                         else "12" if field == "amountInRaw" else long[field])
+                gateway = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE},
+                                           complete=True, exit_changes={field: value})
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaisesRegex(RuntimeError, "operator review"):
+                    self.run_example(gateway)
+                self.assertIn("Reconcile both", errors.getvalue())
+                self.assertEqual(len(gateway.stdin.sent.splitlines()), 2)
+                for side in ("long", "flat"):
+                    self.assertTrue((self.directory / f"{side}.json").exists())
+
+    def test_closed_unranked_stops_and_prints_only_known_guidance(self):
+        for reason in ("unsent", "failed", "abandoned", "independent-exit", "private detail", ["unsent"]):
+            with self.subTest(reason=reason):
+                reply = {"status": "closed-unranked", "ranked": False, "reason": reason, "operationKey": "a" * 64,
+                         "signalId": SIGNAL_IDS[0], "sequence": 1, "positionAfterRaw": "0", "detail": "private detail"}
+                gateway = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE}, first_reply=reply)
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaisesRegex(RuntimeError, "operator review"):
+                    self.run_example(gateway)
+                self.assertNotIn("private detail", errors.getvalue())
+                if reason in ("unsent", "failed", "abandoned", "independent-exit"):
+                    self.assertIn(f"closed-unranked ({reason})", errors.getvalue())
+                    self.assertIn("docs/RECOVERY.md", errors.getvalue())
+                else:
+                    self.assertNotIn("closed-unranked", errors.getvalue())
+                self.assertEqual(len(gateway.stdin.sent.splitlines()), 1)
+                self.assertFalse((self.directory / "flat.json").exists())
+
     def test_cross_target_restart_never_sends_or_replaces_saved_state(self):
         first = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE}, complete=True)
         self.assertEqual(self.run_example(first), 0)
@@ -122,13 +190,24 @@ class RankedRunnerTest(unittest.TestCase):
 
     def test_manual_review_reports_the_matching_operation_key(self):
         signal = json.dumps({"id": SIGNAL_IDS[0], "sequence": 1}).encode() + b"\n"
-        result = {"status": "review-required", "signalId": SIGNAL_IDS[0], "sequence": 1, "operationKey": "c" * 64}
+        result = {"status": "review-required", "ranked": False, "signalId": SIGNAL_IDS[0],
+                  "sequence": 1, "operationKey": "c" * 64}
         gateway = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE})
         errors = StringIO()
         with (patch.object(RUNNER, "read_response", return_value=result), redirect_stderr(errors),
               self.assertRaisesRegex(RuntimeError, "operator review")):
             RUNNER.wait_for_rank(gateway, None, signal, VALIDATION_SCOPE, 1)
         self.assertIn(result["operationKey"], errors.getvalue())
+
+    def test_incomplete_pending_or_changed_identity_cannot_advance(self):
+        signal = json.dumps({"id": SIGNAL_IDS[0], "sequence": 1, "side": "long"}).encode() + b"\n"
+        pending = {"status": "finality-pending", "ranked": False, "signalId": SIGNAL_IDS[0], "sequence": 1}
+        for first in (pending, {**pending, "operationKey": "a" * 64}):
+            gateway = SyntheticGateway({"status": "ready", "runScope": VALIDATION_SCOPE})
+            with (patch.object(RUNNER, "read_response", side_effect=[first, ranked_leg(1)]),
+                  patch.object(RUNNER.time, "sleep"), self.assertRaisesRegex(RuntimeError, "operator review")):
+                RUNNER.wait_for_rank(gateway, None, signal, VALIDATION_SCOPE, 10)
+            self.assertEqual(len(gateway.stdin.getvalue().splitlines()), 2 if "operationKey" in first else 1)
 
     def test_partial_marker_fails_closed(self):
         marker = self.directory / "run-scope"

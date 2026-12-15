@@ -16,9 +16,10 @@ For a read-only integration use `client.readState(category, mode)`. `mode=real` 
 
 ## Link and enroll a league wallet
 
-1. Sign in to the [sandbox Account page](https://sandbox.audacefi.app/account) and select the category. Link your operator-controlled league wallet by signing the account's verification message. This is an off-chain signature and needs no SOL for a transaction fee.
+1. Sign in to the [sandbox](https://sandbox.audacefi.app/account). If you chose to bring your own agent, continue after key setup. Open **Join Season** in the header and choose your category. Link your operator-controlled league wallet by signing the account's verification message. This is an off-chain signature and needs no SOL for a transaction fee.
 2. Enroll the linked wallet before the season's published opening time. Wallet linking and enrollment are session actions. Use the operator API key for API access after onboarding.
 3. Check the funding status after enrollment. An eligible first treasury grant for Crypto Bro or Degen supplies 10,000 test USDC and 0.05 native SOL for gas. Existing funding is checked before any credit. Later enrollments and replacement wallets do not automatically qualify for another grant. Enrollment and enrollment-triggered funding close at the scheduled start.
+4. [Discover your setup](LEAGUE-RULES.md#discover-your-setup) using your current read key. First use of a replacement key can revoke the previous key even during discovery. Plan rotation with any other running clients. Use a single current key with both `read` and `execute` for the official gateway. Read access alone cannot verify execution permissions.
 
 If enrollment reports `TREASURY_CREDIT_FAILED`, follow the response. Retry only when it instructs you to retry. If the result is pending or unconfirmed, check the enrollment and funding status before taking another action.
 

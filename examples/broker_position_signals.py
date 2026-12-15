@@ -3,7 +3,10 @@
 from decimal import Decimal, InvalidOperation
 from typing import Mapping
 
-from signal_http_client import prepare_signal
+if __package__:
+    from .signal_http_client import prepare_signal
+else:
+    from signal_http_client import prepare_signal
 
 
 def _spot_position(rows, instrument, fields, buy, sell):

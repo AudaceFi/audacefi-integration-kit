@@ -4,7 +4,7 @@
 
 ## Prepare and send one signal
 
-Copy `signal_http_client.py` beside your bot. Read the authenticated receiver scope when starting a new run. Save it with every signal and reuse it during recovery. The gateway checks the scope before accepting a signal and independently checks the configured pair and season allowlist.
+Copy `signal_http_client.py` and [`spot_symbols.py`](../examples/spot_symbols.py) from the same kit version beside your bot. From a checkout, you can instead import `examples.signal_http_client`. Read the authenticated receiver scope when starting a new run. Save it with every signal and reuse it during recovery. The gateway checks the scope before accepting a signal and independently checks the configured pair and season allowlist.
 
 ```python
 from signal_http_client import prepare_strategy_transition, read_run_scope, send_signal
@@ -29,14 +29,14 @@ For position-driven strategies, see the [Alpaca, MetaTrader 5 and cTrader exampl
 
 ## Handle one reply before advancing
 
-`send_signal` makes one request to `127.0.0.1` and does not follow redirects. Each reply has a `status`. Successful gateway replies include the signal ID and sequence. A `ranked` reply includes the operation key, intent ID, transaction signature, 20 bps fee rate and raw position. Store it with the corresponding saved signal. The client requires a positive raw position for a long and exactly `"0"` for a flat.
+`send_signal` makes one request to `127.0.0.1` and does not follow redirects. Each reply has a `status`. Successful gateway replies include the signal ID and sequence. Save a `ranked` receipt with its original signal. Both Python clients match the signal ID and sequence, validate the format of the operation, intent, transaction, account and season identifiers, and check the division, rank, timestamp, raw amounts and 20 bps fee arithmetic. A long's position must equal the positive output amount. A flat requires exactly `"0"`. The TypeScript gateway binds those identifiers to the approved account and season and verifies finality and ranking evidence. If a ranked receipt is incomplete or inconsistent, the client reports `unknown` and the runner stops before advancing.
 
 | Status | Producer action |
 | --- | --- |
-| `finality-pending` or `ranking-pending` | Back off and use the same saved bytes to reconcile the existing signal. |
+| `finality-pending` or `ranking-pending` | Back off and use the same saved bytes to reconcile the existing signal. Stop if the operation key or a previously returned trade identifier changes. |
 | `busy` | Wait at least `retry_after_seconds` and keep the same saved signal. |
 | `scope-mismatch` | Pause and restore the original receiver scope and journal. Keep the saved signal and scope together. |
-| `closed-unranked` | The gateway closed its local recovery row. Inspect the reason and raw position before resuming. This receipt makes no claim about inclusion in the leaderboard. |
+| `closed-unranked` | The gateway closed its local recovery row. Inspect the reason, recorded position and remaining budget in the original journal before resuming. Follow the [recovery guide](RECOVERY.md). This receipt makes no claim about inclusion in the leaderboard. |
 | `review-required`, `rejected` or `unknown` | Pause. Preserve the bytes and check the receiver and operator journal before retrying or advancing to another signal. A timed-out request may still be working. |
 
 ## Run the offline client tests
