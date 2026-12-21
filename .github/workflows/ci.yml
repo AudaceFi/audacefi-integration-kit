@@ -18,4 +18,26 @@ jobs:
           node-version: 24.22.1
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
+      - name: Test the Python examples
+        run: |
+          python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "Python 3.11 or newer required")'
+          python3 -B -m unittest discover -s test -p 'test_*.py'
+      - name: Verify the offline Python long-to-flat preview
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -B examples/signal-pilot.py | npm run --silent signal:preview | node -e '
+            const assert = require("node:assert/strict");
+            const output = require("node:fs").readFileSync(0, "utf8");
+            assert.deepEqual(JSON.parse(output), {
+              mode: "offline-preview",
+              ranked: false,
+              symbol: "TEST",
+              steps: [
+                { side: "long", kind: "operation", input: "USDC", amountInRaw: "20000000" },
+                { side: "flat", kind: "operation", input: "TEST", amountInRaw: "20000000" }
+              ],
+              finalHoldings: { usdcRaw: "100000000", assetRaw: "0" }
+            });
+          '
       - run: npm run demo && npm run replay -- --scenario stale && npm run replay -- --strategy model-fixture

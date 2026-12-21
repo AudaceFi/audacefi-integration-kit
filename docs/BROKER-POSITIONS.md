@@ -1,6 +1,6 @@
 # Forward broker strategy positions from Python
 
-[`broker_position_signals.py`](../examples/broker_position_signals.py) converts a confirmed position transition from Alpaca, MetaTrader 5 or cTrader into one AudaceFi spot signal. Copy it with [`signal_http_client.py`](../examples/signal_http_client.py). The examples use a [local receiver](PYTHON-HTTP.md) on the same trusted host and standard-library code for signal preparation and delivery.
+[`broker_position_signals.py`](../examples/broker_position_signals.py) converts a confirmed position transition from Alpaca, MetaTrader 5 or cTrader into one AudaceFi spot signal. Copy it alongside [`signal_http_client.py`](../examples/signal_http_client.py) and [`spot_symbols.py`](../examples/spot_symbols.py) from the same kit version into your bot's directory. From a checkout, you can instead import `examples.broker_position_signals` and `examples.signal_http_client`. The examples use a [local receiver](PYTHON-HTTP.md) on the same trusted host and standard-library code for signal preparation and delivery.
 
 Choose one exact source instrument and one spot symbol from the operator's approved pair. Give each spot position and journal one source instrument. The mapping belongs to the operator. Use your approved `target_bps` for a long. A flat targets the whole AudaceFi spot position.
 
@@ -58,11 +58,13 @@ body = prepare_broker_transition(
     expires_at_ms=expires_at_ms,
 )
 if body is not None:
-    store.save_before_send(event_id, body, run_scope)
-    reply = send_signal(body, port=8787, token=receiver_token, run_scope=run_scope)
+    fee_bps = reviewed_profile["singleSwapFeeBps"]
+    store.save_before_send(event_id, body, run_scope, fee_bps)
+    reply = send_signal(body, port=8787, token=receiver_token, run_scope=run_scope,
+                        expected_fee_bps=fee_bps)
 ```
 
-The bot owns the event ID, increasing sequence, expiry and saved bytes. Run the synchronous HTTP request in a single operator-owned worker so a delayed receipt leaves broker event callbacks free. Reconcile an existing signal before accepting the next transition. Follow the [reply and recovery rules](PYTHON-HTTP.md#handle-one-reply-before-advancing) when the outcome is uncertain. Validate all three converters without connecting to a broker or wallet.
+Read the receiver scope with the same approved rate using [the Python setup example](PYTHON-HTTP.md). Preserve that rate on recovery. The bot owns the event ID, increasing sequence, expiry and saved bytes. Run the synchronous HTTP request in a single operator-owned worker so a delayed receipt leaves broker event callbacks free. Reconcile an existing signal before accepting the next transition. Follow the [reply and recovery rules](PYTHON-HTTP.md#handle-one-reply-before-advancing) when the outcome is uncertain. Validate all three converters without connecting to a broker or wallet.
 
 ```sh
 python3 -B -m unittest discover -s test -p test_broker_position_signals.py

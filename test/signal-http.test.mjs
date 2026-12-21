@@ -85,6 +85,27 @@ test("scope discovery is authenticated and does not admit a signal", async () =>
   assert.throws(() => receiver(() => {}, { token: "afk_" + token }), /INVALID_SIGNAL_HTTP_CONFIGURATION/);
 });
 
+test("the approved fee is checked before HTTP admission, including legacy clients and duplicate headers", async () => {
+  let calls = 0;
+  const accept = async () => { calls++; return { status: "ranking-pending", ranked: false }; };
+  const name = "x-audacefi-expected-fee-bps";
+  const { handle } = receiver(accept, { singleSwapFeeBps: 10 });
+  const scope = request({ method: "GET", url: "/scope", body: Buffer.alloc(0) });
+  assert.deepEqual((await send(handle, scope)).body, { runScope, simulatedFeeBps: 10 });
+  for (const headers of [{}, { [name]: ["20"] }, { [name]: ["10", "10"] }, { [name]: ["010"] }]) {
+    const result = await send(handle, request({ headers }));
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, "SIGNAL_FEE_MISMATCH");
+  }
+  const legacy = receiver(accept);
+  assert.equal((await send(legacy.handle, request({ headers: { [name]: ["10"] } }))).status, 409);
+  assert.equal((await send(legacy.handle, request({ headers: { [name]: ["20", "20"] } }))).status, 409);
+  assert.throws(() => receiver(accept, { singleSwapFeeBps: 50 }), /INVALID_SIGNAL_HTTP_CONFIGURATION/);
+  assert.equal(calls, 0);
+  assert.equal((await send(handle, request({ headers: { [name]: ["10"] } }))).status, 200);
+  assert.equal(calls, 1);
+});
+
 test("an incomplete body times out before admission", async () => {
   let calls = 0;
   const { handle, drain } = receiver(async () => { calls++; }, { bodyTimeoutMs: 10 });

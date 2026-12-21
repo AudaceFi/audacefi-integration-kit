@@ -1,11 +1,11 @@
 # Ranked spot validation from Python
 
-This adapter runs a supervised `long` then `flat` on one spot pair in a dedicated Crypto Bro or Degen validation season on Solana devnet. Both legs use 20 basis points of simulated USDC fees. The operator provides the validation deployment and wallet callback. The public [offline preview](SIGNAL-PILOT.md) runs with no account, credential, or wallet.
+This adapter runs a supervised `long` then `flat` on one spot pair in a dedicated Crypto Bro or Degen validation season on Solana devnet. Both legs use the same reviewed simulated USDC fee, either 10 or 20 basis points. The operator provides the validation deployment and wallet callback. The public [offline preview](SIGNAL-PILOT.md) runs with no account, credential, or wallet.
 
 ## Prepare a validation operator
 
 1. Use an identified `trading_bot` or `ai_agent` account, its individually issued API key with `read` and `execute` scopes, and its dedicated, enrolled wallet. The wallet owner signs the reviewed transaction message. AudaceFi authorizes the submission and cosigns on the server. Keep the account key, signer implementation, target profile and journals outside the checkout.
-2. Review the exact code revision and prove isolation from official standings and rewards. Confirm a fresh active season in the selected category, a valid opening snapshot, and working trade indexing and ranking. Pin the devnet genesis, program and ProgramData hash, authority, poster, mint mappings, and submission protocol. Review the program that charges 20 bps on both spot legs before pinning it.
+2. Review the exact code revision and prove isolation from official standings and rewards. Confirm a fresh active season in the selected category, a valid opening snapshot, and working trade indexing and ranking. Pin the devnet genesis, program and ProgramData hash, authority, poster, mint mappings, and submission protocol. Set `singleSwapFeeBps` to exactly 10 or 20 after checking both spot legs against that program. A missing or unsupported rate stops the gateway.
 3. Create a trusted `.mjs` operator module with a default export matching [`RankedSignalSetup`](../src/ranked-signal.ts). Supply a write-authorized `AudaceFiClient` with an injected transport bound to the isolated validation API. The logical origin is `https://audacefi-ranked-validation.invalid`. Supply the separately scoped read-only RPC port, external wallet callback, a dedicated absolute local journal directory, and fresh target attestation. The attestation must bind the exact validation season, account, wallet, deployment and ranking perimeter. Use a local filesystem with durable writes and operator-only access.
 4. Choose one eligible, non-exempt spot asset with at most nine decimals. Match the selected symbol to the season's frozen `/v1/me/allowlist` and independently pin the asset and USDC mint mappings. The configured entry percentage, raw input budgets, position cap and minimum flat proceeds are the operator's limits. Leave two exit attempts in the journal budget. Begin with zero of the asset and reserve the wallet for this run.
 5. Supply a [ranked evidence reader](../src/ranked-proof.ts) that can link the exact finalized intent and signature to an indexed fill and to inclusion in a specific ranked leaderboard row. An aggregate row and a separate transaction lookup do not establish inclusion. The reader also provides the authoritative raw input, output and fee. Bound its waits and keep it confined to the validation environment.
@@ -15,6 +15,16 @@ This adapter runs a supervised `long` then `flat` on one spot pair in a dedicate
 Copy [the Degen operator template](../examples/degen-operator.mjs) outside the checkout. Supply its `degen-validation-bindings.mjs` imports from the reviewed isolated deployment. These include the validation client and RPC, wallet callback, pinned profile, enrolled account and season, selected Degen pair, journal budgets, live target attestation, and ranked evidence reader. The template sets `category: "degen"`. Each Degen pair must use supported classic SPL tokens and meet the mapping, decimals and eligibility checks above. Confirm a usable exit into USDC for the chosen pair before the long signal.
 
 For a synthetic Degen spot policy with no network access, run `python3 examples/signal-pilot.py | npm run --silent signal:preview` after building the kit. It previews `TEST`/USDC only. For isolated devnet validation, pass the copied operator module and its exact allowlisted symbol to the Python example below. Verify both receipts against the Degen season, account, intent and transaction, and verify that the wallet holds zero of the asset after the flat receipt.
+
+## Check both leagues offline
+
+After `npm ci --ignore-scripts` and `npm run build`, run the supervised Python example against temporary operators with network access blocked in the gateway.
+
+```sh
+python3 -B -m unittest discover -s test -p 'test_ranked_signal_offline.py'
+```
+
+This checks Degen and Crypto Bro for both trading bots and AI agents at 10 bps, plus a 20 bps compatibility case. The API, wallet, transactions and ranking evidence are synthetic. You need no account or credentials.
 
 ## Send signals
 
@@ -27,9 +37,13 @@ python3 examples/ranked-signal.py \
   --symbol APPROVED_SYMBOL --target-bps 1
 ```
 
+The runner reads `singleSwapFeeBps` through the trusted gateway after its target check. Both legs use the same rate. The optional `--expected-fee-bps 10` or `--expected-fee-bps 20` stops the run before saving or sending a signal if the profile disagrees. It cannot change the fee. Rebuild the gateway and update both Python files together. A missing rate stops the runner.
+
+`--target-bps` controls the share of available USDC allocated to the position. Choose a size within your limits that qualifies for ranking in the selected season. If the long stays pending, the runner waits for evidence and cannot proceed to flat. Follow [recovery](RECOVERY.md) before considering any other signal.
+
 Use the exact symbol selected in the approved operator module. The example waits for the long leg to be finalized, indexed and ranked. It then sends a fresh flat signal. A successful flat receipt includes `positionAfterRaw: "0"`. Both ranked receipts include the operation key, intent and transaction signature, observed fee, division, rank and ranking timestamp. Preserve the receipts privately and check the validation leaderboard separately.
 
-Other local programs can send a JSON Lines stream to the same gateway. Each line is an object with `runScope` and `signal` string fields. `signal` is the exact [signal JSON text](SIGNAL-PILOT.md#send-a-signal-from-another-bot), without its trailing line delimiter. Read the scope with `--emit-ready-scope` at the start of a new run and save it with each signal. Replay the saved scope and signal together after a restart. The `ready` message describes the local transport, and eligibility is checked before admitting the operation.
+Other local programs can send a JSON Lines stream to the same gateway. Each line is an object with `runScope` and `signal` string fields. `signal` is the exact [signal JSON text](SIGNAL-PILOT.md#send-a-signal-from-another-bot), without its trailing line delimiter. Use `--emit-ready-profile` to request `runScope` and an explicit `simulatedFeeBps` of 10 or 20. This checks the target and current approval window. The official gateway also verifies the signed approval at this step. Each operation still needs its own checks, including the deployed program and eligibility. Save the fee and scope with each signal. Replay the saved scope and signal together after a restart. Legacy `--emit-ready-scope` reports local configuration only and omits the fee field for 20 bps.
 
 ```sh
 your-signal-producer | npm run --silent signal:live -- --execute --operator /absolute/path/to/validation-operator.mjs
@@ -45,7 +59,7 @@ The same validation operator can opt in to a loopback HTTP endpoint. In the trus
 npm run signal:http -- --execute --operator /absolute/path/to/validation-operator.mjs --port 8787
 ```
 
-Read the authenticated `GET /scope` once per new run. Save the returned scope with each payload. Send `POST http://127.0.0.1:8787/signal` with `Content-Type: application/json`, `Authorization: Bearer <signal token>`, the saved `X-AudaceFi-Run-Scope` and the exact `Content-Length`. Send one UTF-8 JSON signal of up to 512 bytes without a line ending. An HTTP client can calculate the length from the body bytes.
+Read the authenticated `GET /scope` once per new run. Save the returned scope and checked fee with each payload. The [Python client](PYTHON-HTTP.md) sends `X-AudaceFi-Expected-Fee-Bps: 10` for 10 bps. Omitting the header means 20 bps. A fee mismatch returns HTTP 409 before the signal reaches the gateway. Send `POST http://127.0.0.1:8787/signal` with `Content-Type: application/json`, `Authorization: Bearer <signal token>`, the saved `X-AudaceFi-Run-Scope` and the exact `Content-Length`. Send one UTF-8 JSON signal of up to 512 bytes without a line ending. An HTTP client can calculate the length from the body bytes.
 
 Use the [standard-library Python client](PYTHON-HTTP.md) to send a saved signal from a local bot. The bot supplies its own explicit instrument mapping and stable signal identity.
 

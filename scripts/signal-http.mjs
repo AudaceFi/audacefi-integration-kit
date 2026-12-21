@@ -38,10 +38,11 @@ async function readBody(request, length) {
 
 /** Wrap the existing gateway without a second queue, retry policy or journal. */
 export function createSignalHttpHandler({
-  port, token, runScope, parse, accept, bodyTimeoutMs = 3000, responseTimeoutMs = 60_000,
+  port, token, runScope, singleSwapFeeBps = 20, parse, accept, bodyTimeoutMs = 3000, responseTimeoutMs = 60_000,
 }) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
       !validToken(token) || typeof runScope !== "string" || !scopePattern.test(runScope) ||
+      (singleSwapFeeBps !== 10 && singleSwapFeeBps !== 20) ||
       typeof parse !== "function" || typeof accept !== "function" ||
       !Number.isInteger(bodyTimeoutMs) || bodyTimeoutMs < 1 || bodyTimeoutMs > 3000 ||
       !Number.isInteger(responseTimeoutMs) || responseTimeoutMs < 1 || responseTimeoutMs > 60_000) {
@@ -80,10 +81,15 @@ export function createSignalHttpHandler({
       if (headers["transfer-encoding"] || (headers["content-length"] && header("content-length") !== "0")) {
         return refuse(400, "SCOPE_REQUEST_BODY_REFUSED");
       }
-      return reply(200, { runScope });
+      return reply(200, { runScope, ...(singleSwapFeeBps === 10 ? { simulatedFeeBps: 10 } : {}) });
     }
     if (request.method !== "POST") return refuse(405, "POST_REQUIRED", { Allow: "POST" });
     if (header("x-audacefi-run-scope") !== runScope) return refuse(409, "SIGNAL_RUN_SCOPE_MISMATCH");
+    // Omission is the original 20 bps contract. A header can only assert the configured rate.
+    const feeHeader = "x-audacefi-expected-fee-bps";
+    if ((headers[feeHeader] ? header(feeHeader) : "20") !== String(singleSwapFeeBps)) {
+      return refuse(409, "SIGNAL_FEE_MISMATCH");
+    }
     const type = header("content-type");
     if (!type || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(type) ||
         headers["transfer-encoding"] || headers["content-encoding"]) {
@@ -138,8 +144,8 @@ async function main() {
   const { parseSpotSignal } = await import("../dist/index.js");
   try {
     if (!validToken(signalHttpToken)) throw new Error("INVALID_SIGNAL_HTTP_TOKEN");
-    const { accept, runScope } = await openRankedSignalOperator(setup, official ? "official" : "validation");
-    const { handle, drain } = createSignalHttpHandler({ port, token: signalHttpToken, runScope, parse: parseSpotSignal, accept });
+    const { accept, runScope, singleSwapFeeBps } = await openRankedSignalOperator(setup, official ? "official" : "validation");
+    const { handle, drain } = createSignalHttpHandler({ port, token: signalHttpToken, runScope, singleSwapFeeBps, parse: parseSpotSignal, accept });
     const server = createServer({
       maxHeaderSize: 4096, headersTimeout: 3000, requestTimeout: 5000, keepAliveTimeout: 1000,
       connectionsCheckingInterval: 1000,

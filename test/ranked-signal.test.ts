@@ -1,166 +1,18 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AudaceFiClient, type FetchPort } from "../src/client.ts";
 import { FileJournal } from "../src/journal.ts";
 import { officialApprovalDeploymentDigest, officialApprovalSigningBytes, type OfficialApprovalPayload } from "../src/official-approval.ts";
 import { abandonOperation, finalizeOperation, reconcileOperation } from "../src/operation.ts";
 import { createOfficialRankedSignalGateway, createRankedSignalGateway, officialRankedApprovalBindings, openRankedSignalOperator, SOLANA_DEVNET_GENESIS, type OfficialRankedSignalSetup, type RankedSignalSetup } from "../src/ranked-signal.ts";
-import { associatedAddress, encode58 } from "../src/solana.ts";
+import { encode58 } from "../src/solana.ts";
 import { asset, journalFor, syntheticId } from "./connected-harness.ts";
-import { referenceHarness } from "./reference-harness.ts";
-
-const buy = { amountInRaw: "1000000", amountOutRaw: "499000", feeRaw: "2000" };
-const sell = { amountInRaw: "499000", amountOutRaw: "996004", feeRaw: "1996" };
-const postLifecycle = ["swap-intents", "quote", "signature", "submit-durable", "result"];
-
-async function rankedFixture(t: TestContext, recoveryExit?: RankedSignalSetup["pair"]["recoveryExit"], category?: RankedSignalSetup["category"]) {
-  const h = referenceHarness("buy", "trading_bot", "root", category);
-  const now = Date.now();
-  h.setNow(now);
-  Object.assign(h.state.season.active, {
-    startsAt: new Date(now - 60_000).toISOString(), endsAt: new Date(now + 600_000).toISOString(),
-  });
-  h.state.asOf = new Date(now).toISOString();
-  h.quoteWire.expiresAt = new Date(now + 60_000).toISOString();
-  const profile = {
-    ...h.profile,
-    apiOrigin: "https://audacefi-ranked-validation.invalid",
-    expectedGenesis: SOLANA_DEVNET_GENESIS,
-    singleSwapFeeBps: 20 as const,
-    apiApproval: { ...h.profile.apiApproval, validFromMs: now - 60_000, expiresAtMs: now + 600_000 },
-  };
-  h.controls.rpcGenesis = profile.expectedGenesis;
-  h.allowlist.tokens[0].symbol = "USDC";
-  h.allowlist.tokens[1].symbol = "TEST";
-  const playerPublicKey = h.operation.playerPublicKey;
-  h.putToken(playerPublicKey, asset(3), 5_000_000n);
-  h.putToken(playerPublicKey, asset(4), 0n);
-
-  const fills = new Map<string, typeof buy>();
-  const results = new Map<string, "confirmed" | "failed">();
-  const created = new Map<string, string>();
-  const writes: { path: string; body: Record<string, unknown> }[] = [];
-  const controls = {
-    wrongFee: false, proofPending: false, loseResultResponse: false, preflights: 0,
-    stateFailure: false, resultStatusOverride: undefined as "confirmed" | "failed" | null | undefined,
-    omitResultStatus: false, loseBeforeResult: false, loseCreate: undefined as "before" | "after" | undefined,
-    loseSignature: undefined as "before" | "after" | undefined, omitIntentBinding: false, loseDurable: false,
-  };
-  const transport: FetchPort = async (url, init) => {
-    const target = new URL(url);
-    const method = init.method!;
-    assert.equal(target.origin, profile.apiOrigin);
-    const body = method === "POST" ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
-    if (body) writes.push({ path: target.pathname, body });
-    if (target.pathname === "/v1/me/state" && controls.stateFailure) return new Response(null, { status: 503 });
-    if (target.pathname === "/v1/me/allowlist") {
-      assert.equal(target.searchParams.get("category"), (category ?? "crypto-bro").replace("-", "_"));
-      h.calls.push({ path: target.pathname, method, body: null });
-      return Response.json(h.allowlist);
-    }
-    if (target.pathname.endsWith("/quote")) {
-      const body = JSON.parse(String(init.body));
-      assert.equal(body.amountInRaw, h.quoteWire.amountInRaw);
-      h.calls.push({ path: target.pathname, method, body });
-      return Response.json(h.quoteWire);
-    }
-    if (target.pathname === "/v1/swap-intents") {
-      if (controls.loseCreate === "before") throw new Error("SYNTHETIC_CREATE_LOST");
-      const { inputBinding, ...original } = body!;
-      const key = String(original.idempotencyKey);
-      const serialized = JSON.stringify(original);
-      const replayed = created.has(key);
-      if (replayed && created.get(key) !== serialized) return new Response(null, { status: 409 });
-      created.set(key, serialized);
-      const response = await h.transport(url, init);
-      if (controls.loseCreate === "after") throw new Error("SYNTHETIC_CREATE_RESPONSE_LOST");
-      return Response.json({ ...await response.json(), replayed, ...(!controls.omitIntentBinding && inputBinding ? { inputBinding } : {}) });
-    }
-    if (target.pathname.endsWith("/signature") && controls.loseSignature === "before") throw new Error("SYNTHETIC_SIGNATURE_LOST");
-    if (target.pathname.endsWith("/submit-durable") && controls.loseDurable) throw new Error("SYNTHETIC_DURABLE_LOST");
-    if (target.pathname.endsWith("/result") && controls.loseBeforeResult) throw new Error("SYNTHETIC_RESULT_LOST");
-    const response = await h.transport(url, init);
-    if (target.pathname.endsWith("/signature") && controls.loseSignature === "after") throw new Error("SYNTHETIC_SIGNATURE_RESPONSE_LOST");
-    if (target.pathname.endsWith("/submission") && response.ok) {
-      if (controls.omitResultStatus) return response;
-      const intentId = target.pathname.split("/").at(-2)!;
-      const resultStatus = controls.resultStatusOverride === undefined ? results.get(intentId) ?? null : controls.resultStatusOverride;
-      return Response.json({ ...await response.json(), resultStatus });
-    }
-    if (target.pathname.endsWith("/result")) {
-      const intentId = target.pathname.split("/").at(-2)!;
-      const status = body?.status;
-      assert.ok(status === "confirmed" || status === "failed");
-      assert.ok(!results.has(intentId));
-      results.set(intentId, status);
-      if (status === "confirmed") {
-        const isBuy = h.quoteWire.direction === "buy";
-        fills.set(intentId, isBuy ? buy : sell);
-        h.putToken(playerPublicKey, asset(3), isBuy ? 4_000_000n : 4_996_004n);
-        h.putToken(playerPublicKey, asset(4), isBuy ? 499_000n : 0n);
-      }
-      if (controls.loseResultResponse) throw new Error("SYNTHETIC_RESULT_RESPONSE_LOST");
-    }
-    return response;
-  };
-  const exitAttempts = 2 + (recoveryExit?.attempts ?? 0);
-  const journalPolicy = { maxOperations: 1 + exitAttempts, inputBudgets: { [asset(1)]: "1000000", [asset(2)]: String(499500 * exitAttempts) } };
-  const { directory } = await journalFor(t, journalPolicy);
-  const setup: RankedSignalSetup = {
-    client: new AudaceFiClient({
-      origin: profile.apiOrigin, credential: () => "synthetic-api-credential", writes: "explicitly-authorized", transport,
-    }),
-    rpc: h.rpc,
-    wallet: h.wallet,
-    profile,
-    journalDirectory: directory,
-    journalPolicy,
-    actor: "trading_bot",
-    ...(category ? { category } : {}),
-    accountId: syntheticId(20),
-    seasonId: h.operation.seasonId,
-    playerPublicKey,
-    source: "synthetic-python",
-    pair: { symbol: "TEST", assetMint: asset(2), maxEntryBps: 2000, maxPositionRaw: "499500", exitAttempts: 2, minimumFlatOutRaw: "990000",
-      ...(recoveryExit ? { recoveryExit } : {}) },
-    assertValidationTarget: async () => { controls.preflights++; },
-    readEvidence: async (request) => {
-      assert.equal(request.category, category ?? "crypto-bro");
-      if (controls.proofPending) return null;
-      const fill = fills.get(request.intentId);
-      assert.ok(fill);
-      const signature = h.calls.find(c => c.path === `/v1/swap-intents/${request.intentId}/signature`);
-      assert.equal(signature?.body.signature, request.txid);
-      return {
-        trade: { ...request, ...fill, feeRaw: controls.wrongFee ? "1000" : fill.feeRaw },
-        leaderboard: {
-          seasonId: request.seasonId, accountId: request.accountId, category: request.category,
-          division: "B", rank: 3, asOf: new Date(now).toISOString(),
-          includedIntentId: request.intentId, includedTxid: request.txid,
-        },
-      };
-    },
-  };
-  const open = () => createRankedSignalGateway(setup);
-  const signal = (side: "long" | "flat", sequence: number, id = `ranked-${side}-${sequence}`, symbol = "TEST") => JSON.stringify({
-    id, sequence, symbol, side, targetBps: side === "long" ? 2000 : 0, expiresAtMs: now + 30_000,
-  });
-  const prepareSell = (intentNumber = 7) => {
-    h.quote.intentId = syntheticId(intentNumber);
-    Object.assign(h.quoteWire, { intentId: h.quote.intentId, quoteId: syntheticId(intentNumber + 1), direction: "sell", amountInRaw: sell.amountInRaw });
-  };
-  const posts = () => h.calls.filter(c => c.method === "POST").map(c => c.path.split("/").at(-1));
-  const holdings = () => [asset(3), asset(4)].map(mint => {
-    const token = h.accounts.get(associatedAddress(playerPublicKey, mint));
-    return Buffer.from(token.data[0], "base64").readBigUInt64LE(64);
-  });
-  return { h, setup, open, controls, signal, prepareSell, posts, holdings, transport, writes };
-}
+import { buy, buy10, sell, sell10, postLifecycle, rankedFixture } from "./ranked-harness.ts";
 
 test("ranked readiness scope stays stable and binds the actual gateway and journal", async (t) => {
   const { h, setup, controls, signal } = await rankedFixture(t);
@@ -246,6 +98,18 @@ export default {
   const wrongScope = run("--emit-ready", `${payload}\n${JSON.stringify({ runScope: "0".repeat(64), signal: payload })}\n`);
   assert.equal(wrongScope.status, 0, wrongScope.stderr);
   assert.deepEqual(wrongScope.stdout.trim().split("\n").map(line => JSON.parse(line).status), ["ready", "rejected", "scope-mismatch"]);
+  const ten = { ...setup, profile: { ...setup.profile, singleSwapFeeBps: 10 as const } };
+  const tenScope = (await openRankedSignalOperator(ten, "validation")).runScope;
+  assert.notEqual(tenScope, runScope);
+  const source = await readFile(operator, "utf8");
+  await writeFile(operator, source.replace('"singleSwapFeeBps":20', '"singleSwapFeeBps":10'));
+  const tenReady = run("--emit-ready-scope");
+  assert.equal(tenReady.status, 0, tenReady.stderr);
+  assert.deepEqual(JSON.parse(tenReady.stdout), { status: "ready", runScope: tenScope, simulatedFeeBps: 10 });
+  // The trusted runner must get no scope or fee if the target check above throws.
+  const unverified = run("--emit-ready-profile");
+  assert.equal(unverified.status, 1, unverified.stderr);
+  assert.equal(unverified.stdout, "");
 });
 
 test("ranked gateway completes long then flat with exact 20 bps and never resubmits", async (t) => {
@@ -283,10 +147,36 @@ test("ranked gateway completes long then flat with exact 20 bps and never resubm
   assert.equal(h.counts().walletCalls, 2);
 });
 
+for (const category of ["crypto-bro", "degen"] as const) for (const actor of ["ai_agent", "trading_bot"] as const) {
+  test(`10 bps ${actor} ${category} rejects a 20 bps proof, then recovers long and flat without extra writes`, async t => {
+    const { h, open, signal, prepareSell, controls, posts, holdings } = await rankedFixture(t, undefined, category, 10, actor);
+    const accept = await open();
+    const long = signal("long", 1), flat = signal("flat", 2);
+    controls.wrongFee = true;
+    await assert.rejects(accept(long), /RANKING_PROOF_MISMATCH/);
+    assert.deepEqual(posts(), postLifecycle);
+    controls.wrongFee = false;
+    const entered = await (await open())(long);
+    assert.ok(entered.ranked);
+    assert.deepEqual([entered.simulatedFeeBps, entered.feeRaw, entered.positionAfterRaw], [10, "1000", "499500"]);
+    prepareSell();
+    const exited = await (await open())(flat);
+    assert.ok(exited.ranked);
+    assert.deepEqual([exited.simulatedFeeBps, exited.feeRaw, exited.amountOutRaw, exited.positionAfterRaw], [10, "999", "998001", "0"]);
+    assert.notEqual(entered.txid, exited.txid);
+    assert.deepEqual(await (await open())(flat), exited);
+    assert.deepEqual(holdings(), [4_998_001n, 0n]);
+    assert.deepEqual(posts(), [...postLifecycle, ...postLifecycle]);
+    assert.equal(h.counts().walletCalls, 2);
+  });
+}
+
 test("ranked gateway refuses unapproved signals and profiles before writes", async (t) => {
   const { h, setup, open, controls, signal, posts } = await rankedFixture(t);
-  await assert.rejects(createRankedSignalGateway({ ...setup, profile: { ...setup.profile, singleSwapFeeBps: 10 } }),
-    /RANKED_VALIDATION_PROFILE_REQUIRED/);
+  for (const invalid of [undefined, 0, 50, "10", null]) {
+    const profile = { ...setup.profile, singleSwapFeeBps: invalid } as RankedSignalSetup["profile"];
+    await assert.rejects(createRankedSignalGateway({ ...setup, profile }), /RANKED_VALIDATION_PROFILE_REQUIRED/);
+  }
   const accept = await open();
   await assert.rejects(accept(signal("long", 1, "ranked-unknown", "OTHER")), /SIGNAL_PAIR_NOT_ALLOWED/);
   await assert.rejects(accept(signal("flat", 1)), /RANKED_SIGNAL_ORDER/);
@@ -674,9 +564,11 @@ test("repeated flat blockhashes never consume the supervised recovery reservatio
   assert.equal(posts().filter(path => path === "submit-durable").length, 4);
 });
 
-test("official proxy binds the current release and resumes the same signed flat across a service redeploy", async (t) => {
+for (const feeBps of [10, 20] as const) test(`official proxy at ${feeBps} bps resumes the same signed flat across a service redeploy`, async (t) => {
   const recoveryExit = { attempts: 1, minimumOutRaw: "985000" };
-  const { h, setup, controls, signal, prepareSell, posts, holdings, transport, writes } = await rankedFixture(t, recoveryExit);
+  const { h, setup, controls, signal, prepareSell, posts, holdings, transport, writes } = await rankedFixture(t, recoveryExit, undefined, feeBps);
+  const entryFill = feeBps === 10 ? buy10 : buy;
+  const exitFill = feeBps === 10 ? sell10 : sell;
   const origin = "https://audacefi-official-synthetic.invalid";
   const traces: { path: string; bearer: string }[] = [];
   const intentOperations = new Map<string, string>();
@@ -749,15 +641,25 @@ test("official proxy binds the current release and resumes the same signed flat 
     /OFFICIAL_RECOVERY_EXIT_REQUIRED/);
   assert.equal(approvalReads, 0);
   assert.equal(h.counts().walletCalls, 0);
-  const { accept, runScope } = await openRankedSignalOperator(official, "official");
+  let pairReads = 0, profileReads = 0;
+  const { accept, runScope, verifiedProfile } = await openRankedSignalOperator({
+    ...official,
+    get pair() { return ++pairReads === 1 ? official.pair : { ...official.pair, minimumFlatOutRaw: "986000" }; },
+    get profile() { return ++profileReads === 1 ? official.profile : { ...official.profile, programDataSha256: "f".repeat(64) }; },
+  }, "official");
+  assert.deepEqual([pairReads, profileReads], [1, 1]);
+  assert.equal((await openRankedSignalOperator(official, "official")).runScope, runScope);
   assert.notEqual(runScope, (await openRankedSignalOperator(setup, "validation")).runScope);
   assert.deepEqual(traces, []);
+  await assert.rejects(verifiedProfile(), /INVALID_OFFICIAL_APPROVAL/);
   await assert.rejects(accept(signal("long", 1)), /INVALID_OFFICIAL_APPROVAL/);
   hasApproval = true;
+  await assert.rejects(verifiedProfile(), /SYNTHETIC_GATE_CLOSED/);
   await assert.rejects(accept(signal("long", 1)), /SYNTHETIC_GATE_CLOSED/);
   assert.deepEqual(traces, []);
 
   blocked = false;
+  assert.deepEqual(await verifiedProfile(), { runScope, simulatedFeeBps: feeBps });
   const { directory: degenJournal } = await journalFor(t, official.journalPolicy);
   const degen = { ...official, category: "degen" as const, journalDirectory: degenJournal };
   assert.notEqual(officialRankedApprovalBindings(degen).scopeDigest, officialRankedApprovalBindings(official).scopeDigest);
@@ -765,6 +667,12 @@ test("official proxy binds the current release and resumes the same signed flat 
   assert.throws(() => officialRankedApprovalBindings({ ...official, category: "whale" as "degen" }), /INVALID_RANKED_CATEGORY/);
   const wrongCategory = await openRankedSignalOperator(degen, "official");
   await assert.rejects(wrongCategory.accept(signal("long", 1)), /OFFICIAL_APPROVAL/);
+  const otherFee = { ...official.profile, singleSwapFeeBps: feeBps === 10 ? 20 as const : 10 as const };
+  // A refused fee must leave this same empty journal usable by the approved operator.
+  const changedFee = await openRankedSignalOperator({ ...official, profile: otherFee }, "official");
+  assert.notEqual(changedFee.runScope, runScope);
+  await assert.rejects(changedFee.verifiedProfile(), /OFFICIAL_APPROVAL_BINDING_MISMATCH/);
+  await assert.rejects(changedFee.accept(signal("long", 1)), /OFFICIAL_APPROVAL_BINDING_MISMATCH/);
   assert.deepEqual(traces, []);
   const long = signal("long", 1);
   credentialScopes = ["read"];
@@ -773,11 +681,15 @@ test("official proxy binds the current release and resumes the same signed flat 
   assert.equal((await journal.capacity()).reservedOperations, 0);
   assert.deepEqual(posts(), []);
   credentialScopes = ["read", "execute"];
+  h.profile.singleSwapFeeBps = otherFee.singleSwapFeeBps;
+  assert.equal((await accept(long)).status, "finality-pending");
+  assert.deepEqual(posts(), postLifecycle.slice(0, -1));
+  h.profile.singleSwapFeeBps = feeBps;
   const readsBefore = approvalReads;
   const entered = await accept(long);
   assert.equal(approvalReads - readsBefore, 1);
   assert.ok(entered.ranked, JSON.stringify({ entered, posts: posts() }));
-  assert.deepEqual([entered.feeRaw, entered.positionAfterRaw], [buy.feeRaw, buy.amountOutRaw]);
+  assert.deepEqual([entered.feeRaw, entered.positionAfterRaw, entered.simulatedFeeBps], [entryFill.feeRaw, entryFill.amountOutRaw, feeBps]);
   const { reservation } = await journal.read(entered.operationKey);
   assert.equal(reservation.version, 2);
   assert.equal(reservation.apiBasePath, "/api");
@@ -826,6 +738,7 @@ test("official proxy binds the current release and resumes the same signed flat 
   ];
   for (const changes of [
     { profile: { ...redeployed.profile, programDataSha256: "a".repeat(64) } },
+    { profile: { ...redeployed.profile, singleSwapFeeBps: otherFee.singleSwapFeeBps } },
     { accountId: syntheticId(41) },
     ...changedSeason.map(expectedEvidence => ({ officialApproval: { ...redeployed.officialApproval,
       deploymentDigest: officialApprovalDeploymentDigest(expectedEvidence), expectedEvidence } })),
@@ -851,11 +764,15 @@ test("official proxy binds the current release and resumes the same signed flat 
   const writesBefore = writes.length;
   assert.deepEqual(await restarted.accept(long), entered);
   assert.equal(writes.length, writesBefore);
+  h.profile.singleSwapFeeBps = otherFee.singleSwapFeeBps;
+  assert.equal((await restarted.accept(flat)).status, "finality-pending");
+  assert.deepEqual(posts(), [...postLifecycle, ...postLifecycle.slice(0, -1)]);
+  h.profile.singleSwapFeeBps = feeBps;
   const exited = await restarted.accept(flat);
   assert.ok(exited.ranked);
-  assert.deepEqual([exited.feeRaw, exited.positionAfterRaw], [sell.feeRaw, "0"]);
+  assert.deepEqual([exited.feeRaw, exited.positionAfterRaw, exited.simulatedFeeBps], [exitFill.feeRaw, "0", feeBps]);
   assert.notEqual(exited.txid, entered.txid);
-  assert.deepEqual(holdings(), [4_996_004n, 0n]);
+  assert.deepEqual(holdings(), [4_000_000n + BigInt(exitFill.amountOutRaw), 0n]);
   assert.equal(h.counts().walletCalls, signatureCount);
   assert.deepEqual(posts(), [...postLifecycle, ...postLifecycle]);
   const exitSignatures = writes.filter(call => call.path === `/v1/swap-intents/${exited.intentId}/signature`);

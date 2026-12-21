@@ -45,8 +45,8 @@ export async function openRankedInbox(directory: string, scope: string) {
         position_after TEXT, receipt TEXT, independent_exit INTEGER CHECK (independent_exit IN (0, 1)), exit_blockhash TEXT
       ) STRICT;
     `);
-    db.prepare("INSERT OR IGNORE INTO binding VALUES (1, ?)").run(scope);
-    if (db.prepare("SELECT scope FROM binding WHERE id = 1").get()?.scope !== scope) {
+    const binding = db.prepare("SELECT scope FROM binding WHERE id = 1").get();
+    if (binding ? binding.scope !== scope : db.prepare("SELECT 1 FROM signals LIMIT 1").get()) {
       throw new Error("RANKED_INBOX_SCOPE_CHANGED");
     }
     const columns = new Set(db.prepare("PRAGMA table_info(signals)").all().map(column => column.name));
@@ -70,6 +70,8 @@ export async function openRankedInbox(directory: string, scope: string) {
       accept(id: string, sequence: number, payload: string, operationKey: string, independentExit: boolean, priorExit?: { id: string; position: string }) {
         db.exec("BEGIN IMMEDIATE");
         try {
+          // A refused profile must never pin an unused inbox. Bind with its first admitted signal.
+          if (!binding) changed("INSERT INTO binding VALUES (1, ?)", scope);
           if (priorExit) changed("UPDATE signals SET completed = 1, position_after = ? WHERE id = ? AND completed = 0",
             priorExit.position, priorExit.id);
           changed("INSERT INTO signals (id, sequence, payload, operation_key, independent_exit) VALUES (?, ?, ?, ?, ?)",
