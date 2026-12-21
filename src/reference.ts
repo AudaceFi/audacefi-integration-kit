@@ -142,7 +142,7 @@ function verifyOfficialFinalizedBalances(
   const primary = readPrice(1, first, priceIn);
   const secondary = priceOut ? readPrice(2, second, priceOut) : undefined;
   const amounts = benchAmounts(inputRaw.toString(), input.decimals, output.decimals, primary.price, primary.expo,
-    route ? "route" : buy ? "buy" : "sell", secondary?.price, secondary?.expo, 20);
+    route ? "route" : buy ? "buy" : "sell", secondary?.price, secondary?.expo, profile.singleSwapFeeBps);
   const expected = [
     { address: playerIn, mint: input, owner: player, delta: -inputRaw },
     { address: playerOut, mint: output, owner: player, delta: amounts.output },
@@ -172,7 +172,7 @@ export function createReferenceAdapters(options: { profile: BenchProfile; client
   const p = freeze(cloned), { client, rpc, wallet } = options, clock = options.clock ?? Date.now;
   closed(p, ["apiOrigin", "apiBasePath", "expectedGenesis", "programId", "programData", "programDataSha256", "admin", "poster", "freshnessSeconds", "usdcMainnet", "mappings", "apiApproval", "singleSwapFeeBps"]);
   if (p.singleSwapFeeBps !== undefined && p.singleSwapFeeBps !== 10 && p.singleSwapFeeBps !== 20) throw new Error("INVALID_SINGLE_SWAP_FEE");
-  if (p.apiBasePath === "/api" && (p.expectedGenesis !== SOLANA_DEVNET_GENESIS || p.singleSwapFeeBps !== 20)) {
+  if (p.apiBasePath === "/api" && (p.expectedGenesis !== SOLANA_DEVNET_GENESIS || p.singleSwapFeeBps === undefined)) {
     throw new Error("RANKED_OFFICIAL_PROFILE_REQUIRED");
   }
   let apiUrl: URL; try { apiUrl = new URL(p.apiOrigin); } catch { throw new Error("INVALID_PROFILE_ORIGIN"); }

@@ -84,8 +84,47 @@ def _signature(value):
     return leading_zeroes + (number.bit_length() + 7) // 8 == 64
 
 
-def gateway_receipt(result: dict, signal: dict) -> dict | None:
+def check_fee_bps(expected_fee_bps: int) -> None:
+    if type(expected_fee_bps) is not int or expected_fee_bps not in (10, 20):
+        raise ValueError("Provide 10 or 20 basis points from the reviewed spot profile.")
+
+
+def unique_fields(pairs):
+    """Reject ambiguous gateway replies before using any field."""
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise json.JSONDecodeError("Duplicate gateway field", "", 0)
+    return data
+
+
+def verified_run_profile(message: dict, *, expected_fee_bps: int | None = None) -> tuple[str, int]:
+    """Read both fields from the trusted gateway. An optional operator pin can only refuse a run."""
+    fee = message.get("simulatedFeeBps")
+    if type(fee) is not int or fee not in (10, 20):
+        raise RuntimeError("The gateway returned an invalid fee declaration.")
+    if expected_fee_bps is not None:
+        check_fee_bps(expected_fee_bps)
+    if expected_fee_bps is not None and fee != expected_fee_bps:
+        raise RuntimeError("The gateway fee differs from your approved spot profile. Check the fee before sending.")
+    scope = message.get("runScope")
+    if (message.keys() - {"simulatedFeeBps"} != {"runScope"} or not isinstance(scope, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", scope)):
+        raise RuntimeError("The receiver run scope could not be verified.")
+    return scope, fee
+
+
+def verified_run_scope(message: dict, *, expected_fee_bps: int) -> str:
+    """Legacy HTTP scopes omit the rate only for 20 bps. Require the producer's independent pin."""
+    check_fee_bps(expected_fee_bps)
+    if "simulatedFeeBps" in message and message["simulatedFeeBps"] != 10:
+        raise RuntimeError("The gateway returned an invalid fee declaration.")
+    scope, _ = verified_run_profile({"simulatedFeeBps": 20, **message}, expected_fee_bps=expected_fee_bps)
+    return scope
+
+
+def gateway_receipt(result: dict, signal: dict, *, expected_fee_bps: int = 20) -> dict | None:
     """Validate terminal and pending replies. Only return the fields defined for that status."""
+    check_fee_bps(expected_fee_bps)
     status = result.get("status")
     if (result.get("signalId") != signal["id"] or type(result.get("sequence")) is not int
             or result["sequence"] != signal["sequence"]
@@ -106,7 +145,7 @@ def gateway_receipt(result: dict, signal: dict) -> dict | None:
         return {key: result[key] for key in fields if key in result}
     if (status != "ranked" or result.get("ranked") is not True
             or signal.get("side") not in ("long", "flat")
-            or type(result.get("simulatedFeeBps")) is not int or result["simulatedFeeBps"] != 20
+            or type(result.get("simulatedFeeBps")) is not int or result["simulatedFeeBps"] != expected_fee_bps
             or "txid" not in result or "intentId" not in result
             or not all(isinstance(result.get(k), str) and _UUID.fullmatch(result[k])
                        for k in ("accountId", "seasonId"))
@@ -125,7 +164,7 @@ def gateway_receipt(result: dict, signal: dict) -> dict | None:
     amount_in, amount_out, fee = (int(result[k]) for k in ("amountInRaw", "amountOutRaw", "feeRaw"))
     entering = signal["side"] == "long"
     gross_usdc = amount_in if entering else amount_out + fee
-    if (not amount_in or not amount_out or gross_usdc >= 2**64 or fee != gross_usdc * 20 // 10_000
+    if (not amount_in or not amount_out or gross_usdc >= 2**64 or fee != gross_usdc * expected_fee_bps // 10_000
             or result["positionAfterRaw"] != (result["amountOutRaw"] if entering else "0")):
         return None
     return {key: result[key] for key in _RANKED_FIELDS}
@@ -152,28 +191,28 @@ def _response_object(response):
     raw = response.read(size)
     if len(raw) != size:
         return None
-    result = json.loads(raw.decode("utf-8"))
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
     return result if isinstance(result, dict) else None
 
 
-def read_run_scope(*, port: int, token: str) -> str:
+def read_run_scope(*, port: int, token: str, expected_fee_bps: int = 20) -> str:
     """Read the current scope before preparing and persisting a new run."""
+    check_fee_bps(expected_fee_bps)
     try:
         with closing(_receiver(port, token)) as connection:
             connection.request("GET", "/scope", headers={"Authorization": "Bearer " + token})
             response = connection.getresponse()
             result = _response_object(response)
-            if response.status == 200 and result is not None and result.keys() == {"runScope"}:
-                scope = result["runScope"]
-                if isinstance(scope, str) and re.fullmatch(r"[0-9a-f]{64}", scope):
-                    return scope
+            if response.status == 200 and result is not None:
+                return verified_run_scope(result, expected_fee_bps=expected_fee_bps)
     except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError, RecursionError):
         pass
     raise RuntimeError("The receiver run scope could not be verified.")
 
 
-def send_signal(payload: bytes, *, port: int, token: str, run_scope: str) -> SignalReply:
-    """Make one POST using the original saved scope and bytes."""
+def send_signal(payload: bytes, *, port: int, token: str, run_scope: str, expected_fee_bps: int = 20) -> SignalReply:
+    """Make one POST using the original saved scope, spot fee and bytes."""
+    check_fee_bps(expected_fee_bps)
     if not isinstance(run_scope, str) or not re.fullmatch(r"[0-9a-f]{64}", run_scope):
         raise ValueError("Provide the run scope saved with this signal.")
     if not isinstance(payload, bytes) or not 1 <= len(payload) <= 512 or b"\r" in payload or b"\n" in payload:
@@ -192,6 +231,7 @@ def send_signal(payload: bytes, *, port: int, token: str, run_scope: str) -> Sig
                 "Content-Type": "application/json",
                 "Content-Length": str(len(payload)),
                 "X-AudaceFi-Run-Scope": run_scope,
+                **({"X-AudaceFi-Expected-Fee-Bps": "10"} if expected_fee_bps == 10 else {}),
             })
             response = connection.getresponse()
             result = _response_object(response)
@@ -199,7 +239,7 @@ def send_signal(payload: bytes, *, port: int, token: str, run_scope: str) -> Sig
                 return SignalReply("unknown")
             status = result.get("status")
             if response.status == 200:
-                receipt = gateway_receipt(result, signal)
+                receipt = gateway_receipt(result, signal, expected_fee_bps=expected_fee_bps)
                 return SignalReply(status, receipt=receipt) if receipt else SignalReply("unknown")
             if response.status == 429 and result == {"status": "rejected", "code": "SIGNAL_IN_PROGRESS"}:
                 retry_after = response.getheader("Retry-After", "")
@@ -207,6 +247,8 @@ def send_signal(payload: bytes, *, port: int, token: str, run_scope: str) -> Sig
                     return SignalReply("busy", retry_after_seconds=int(retry_after))
             if response.status == 409 and result == {"status": "rejected", "code": "SIGNAL_RUN_SCOPE_MISMATCH"}:
                 return SignalReply("scope-mismatch")
+            if response.status == 409 and result == {"status": "rejected", "code": "SIGNAL_FEE_MISMATCH"}:
+                return SignalReply("fee-mismatch")
             if response.status in (400, 401, 403, 404, 405, 408, 411, 413, 415) and status == "rejected":
                 return SignalReply("rejected")
     except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError, RecursionError):

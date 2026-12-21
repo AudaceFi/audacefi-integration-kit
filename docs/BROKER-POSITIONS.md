@@ -58,11 +58,13 @@ body = prepare_broker_transition(
     expires_at_ms=expires_at_ms,
 )
 if body is not None:
-    store.save_before_send(event_id, body, run_scope)
-    reply = send_signal(body, port=8787, token=receiver_token, run_scope=run_scope)
+    fee_bps = reviewed_profile["singleSwapFeeBps"]
+    store.save_before_send(event_id, body, run_scope, fee_bps)
+    reply = send_signal(body, port=8787, token=receiver_token, run_scope=run_scope,
+                        expected_fee_bps=fee_bps)
 ```
 
-The bot owns the event ID, increasing sequence, expiry and saved bytes. Run the synchronous HTTP request in a single operator-owned worker so a delayed receipt leaves broker event callbacks free. Reconcile an existing signal before accepting the next transition. Follow the [reply and recovery rules](PYTHON-HTTP.md#handle-one-reply-before-advancing) when the outcome is uncertain. Validate all three converters without connecting to a broker or wallet.
+Read the receiver scope with the same approved rate using [the Python setup example](PYTHON-HTTP.md). Preserve that rate on recovery. The bot owns the event ID, increasing sequence, expiry and saved bytes. Run the synchronous HTTP request in a single operator-owned worker so a delayed receipt leaves broker event callbacks free. Reconcile an existing signal before accepting the next transition. Follow the [reply and recovery rules](PYTHON-HTTP.md#handle-one-reply-before-advancing) when the outcome is uncertain. Validate all three converters without connecting to a broker or wallet.
 
 ```sh
 python3 -B -m unittest discover -s test -p test_broker_position_signals.py

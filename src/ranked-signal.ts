@@ -69,7 +69,7 @@ export function officialRankedApprovalBindings(setup: OfficialRankedSignalSetup)
 }
 
 type RankedReceipt = Extract<RankedOperationStatus, { ranked: true }> & {
-  operationKey: string; simulatedFeeBps: 20; positionAfterRaw: string;
+  operationKey: string; simulatedFeeBps: 10 | 20; positionAfterRaw: string;
 };
 type ClosedUnrankedReceipt = {
   status: "closed-unranked"; ranked: false; operationKey: string; positionAfterRaw: string;
@@ -94,7 +94,10 @@ export async function createOfficialRankedSignalGateway(setup: OfficialRankedSig
   return (await createOfficialScopedRankedSignalGateway(setup)).accept;
 }
 
-async function createOfficialScopedRankedSignalGateway(setup: OfficialRankedSignalSetup) {
+async function createOfficialScopedRankedSignalGateway(input: OfficialRankedSignalSetup) {
+  // Read each operator property once. Approval and execution must use identical policy values.
+  const setup = { ...input };
+  setup.pair = structuredClone(setup.pair);
   if (!setup.pair?.recoveryExit) throw new Error("OFFICIAL_RECOVERY_EXIT_REQUIRED");
   const { accountId, actor, assertOfficialTarget, wallet } = setup;
   const category = rankedSignalCategory(setup.category);
@@ -103,8 +106,12 @@ async function createOfficialScopedRankedSignalGateway(setup: OfficialRankedSign
       typeof assertOfficialTarget !== "function") {
     throw new Error("OFFICIAL_APPROVAL_REQUIRED");
   }
-  const approval = { ...source, expectedEvidence: Object.freeze(structuredClone(source.expectedEvidence)) };
-  const bindings = officialRankedApprovalBindings({ ...setup, category });
+  const approval = { ...source };
+  approval.expectedEvidence = Object.freeze(structuredClone(approval.expectedEvidence));
+  setup.officialApproval = Object.freeze(approval);
+  setup.profile = structuredClone(setup.profile);
+  setup.journalPolicy = structuredClone(setup.journalPolicy);
+  const bindings = officialRankedApprovalBindings(setup);
   const { frozenAllowlistDigest, openingSnapshotDigest } = approval.expectedEvidence;
   const referenceWindow = { ...setup.profile.apiApproval };
   const guards = new AsyncLocalStorage<() => Promise<void>>();
@@ -117,16 +124,17 @@ async function createOfficialScopedRankedSignalGateway(setup: OfficialRankedSign
     ...setup.api, accountId, actor, authorizeWrite: assertTarget,
   });
   const gateway = await createScopedRankedSignalGateway({
-    ...setup, accountId, actor, category, client, readEvidence: request => client.readRankedEvidence(request),
+    ...setup, category, client, readEvidence: request => client.readRankedEvidence(request),
     wallet: { publicKey: () => wallet.publicKey(), signTransaction: async bytes => {
       await assertTarget();
       return wallet.signTransaction(bytes);
     } },
   }, assertTarget, "official-proxy", { frozenAllowlistDigest, openingSnapshotDigest });
-  const withApproval = (run: () => Promise<RankedSignalReceipt>) =>
+  const withApproval = <T>(run: () => Promise<T>) =>
     guards.run(createOfficialOperationGuard(approval, bindings, assertOfficialTarget, { referenceWindow }), run);
   return {
     ...gateway,
+    verifiedProfile: () => withApproval(gateway.verifiedProfile),
     accept: (line: string) => withApproval(() => gateway.accept(line)),
     recoverExit: (line: string) => withApproval(() => gateway.recoverExit(line)),
   };
@@ -178,9 +186,11 @@ async function createScopedRankedSignalGateway(
   const apiBasePath = routeScope.apiBasePath;
   if ((scopeKind === "validation") !== (client.origin === validationOrigin) ||
       client.origin !== profile.apiOrigin || client.apiBasePath !== (apiBasePath ?? "") || profile.apiBasePath !== apiBasePath ||
-      profile.expectedGenesis !== SOLANA_DEVNET_GENESIS || profile.singleSwapFeeBps !== 20 || !client.writesAuthorized) {
+      profile.expectedGenesis !== SOLANA_DEVNET_GENESIS ||
+      (profile.singleSwapFeeBps !== 10 && profile.singleSwapFeeBps !== 20) || !client.writesAuthorized) {
     throw new Error(scopeKind === "validation" ? "RANKED_VALIDATION_PROFILE_REQUIRED" : "RANKED_OFFICIAL_PROFILE_REQUIRED");
   }
+  const singleSwapFeeBps = profile.singleSwapFeeBps;
   const reference = createReferenceAdapters({ profile, client, rpc, wallet });
   const usdc = profile.mappings.find(item => item.mainnet === profile.usdcMainnet);
   const asset = profile.mappings.find(item => item.mainnet === pair.assetMint);
@@ -393,7 +403,7 @@ async function createScopedRankedSignalGateway(
           if (typeof saved.receipt !== "string") throw new Error("RANKED_INBOX_STATE_CHANGED");
           const receipt = JSON.parse(saved.receipt) as RankedReceipt;
           const { amountInRaw, amountOutRaw, feeRaw } = receipt;
-          if (receipt.status !== "ranked" || receipt.ranked !== true || receipt.simulatedFeeBps !== 20 ||
+          if (receipt.status !== "ranked" || receipt.ranked !== true || receipt.simulatedFeeBps !== singleSwapFeeBps ||
               receipt.operationKey !== operationKey || receipt.intentId !== last.intentId || receipt.txid !== last.txid || receipt.seasonId !== seasonId ||
               receipt.accountId !== accountId || receipt.positionAfterRaw !== saved.position_after ||
               saved.quote !== digest({ amountInRaw, amountOutRaw, feeRaw })) {
@@ -418,7 +428,7 @@ async function createScopedRankedSignalGateway(
           if (saved.target_position !== "0" || (await readHoldings()).assetRaw !== "0") throw new Error("RANKED_POSITION_MISMATCH");
           return closeUnranked("0", "independent-exit", identifiers);
         }
-        const result = await verifyRankedOperation({ ...context, journal, operationKey, usdcMint: policy.usdcMint, readEvidence });
+        const result = await verifyRankedOperation({ ...context, journal, operationKey, usdcMint: policy.usdcMint, singleSwapFeeBps, readEvidence });
         if (result.status === "not-finalized") throw new Error("RANKED_FINALITY_MISMATCH");
         if (!result.ranked) return { ...result, operationKey };
         const { amountInRaw, amountOutRaw, feeRaw } = result;
@@ -427,7 +437,7 @@ async function createScopedRankedSignalGateway(
         if ((await readHoldings()).assetRaw !== positionAfterRaw) {
           throw new Error("RANKED_POSITION_MISMATCH");
         }
-        const receipt = { ...result, operationKey, simulatedFeeBps: 20, positionAfterRaw } as const;
+        const receipt = { ...result, operationKey, simulatedFeeBps: singleSwapFeeBps, positionAfterRaw } as const;
         inbox.complete(signal.id, positionAfterRaw, JSON.stringify(receipt));
         return receipt;
       } finally {
@@ -435,5 +445,10 @@ async function createScopedRankedSignalGateway(
       }
     });
   }
-  return { accept: (line: string) => accept(line), recoverExit: (line: string) => accept(line, true), runScope };
+  async function verifiedProfile() {
+    await assertCurrent();
+    return { runScope, simulatedFeeBps: singleSwapFeeBps };
+  }
+  return { accept: (line: string) => accept(line), recoverExit: (line: string) => accept(line, true),
+    runScope, singleSwapFeeBps, verifiedProfile };
 }

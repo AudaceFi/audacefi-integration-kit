@@ -8,20 +8,27 @@ async function main() {
   const [execute, flag, operator, ...options] = process.argv.slice(2);
   const recoverExit = options.at(-1) === "--recover-exit";
   if (recoverExit) options.pop();
-  const ready = options[0] === "--emit-ready" || options[0] === "--emit-ready-scope" ? options[0] : undefined;
+  const ready = options[0] === "--emit-ready" || options[0] === "--emit-ready-scope" ||
+    options[0] === "--emit-ready-profile" ? options[0] : undefined;
   const targetArgs = ready ? options.slice(1) : options;
   const official = targetArgs.length === 2 && targetArgs[0] === "--target" && targetArgs[1] === "official";
   if (execute !== "--execute" || flag !== "--operator" || !operator || !isAbsolute(operator) ||
       !operator.endsWith(".mjs") || (targetArgs.length !== 0 && !official) || process.stdin.isTTY) {
-    process.stderr.write("Usage: npm run signal:live -- --execute --operator <absolute trusted module.mjs> [--emit-ready|--emit-ready-scope] [--target official] [--recover-exit]\n");
+    process.stderr.write("Usage: npm run signal:live -- --execute --operator <absolute trusted module.mjs> [--emit-ready|--emit-ready-scope|--emit-ready-profile] [--target official] [--recover-exit]\n");
     process.exitCode = 2;
     return;
   }
   const { default: setup } = await import(pathToFileURL(operator).href) as { default: RankedSignalOperator };
   try {
     const gateway = await openRankedSignalOperator(setup, official ? "official" : "validation");
+    if (ready === "--emit-ready-profile") {
+      process.stdout.write(JSON.stringify({ status: "ready", ...await gateway.verifiedProfile() }) + "\n");
+    }
     if (ready === "--emit-ready") process.stdout.write('{"status":"ready"}\n');
-    if (ready === "--emit-ready-scope") process.stdout.write(JSON.stringify({ status: "ready", runScope: gateway.runScope }) + "\n");
+    if (ready === "--emit-ready-scope") process.stdout.write(JSON.stringify({
+      status: "ready", runScope: gateway.runScope,
+      ...(gateway.singleSwapFeeBps === 10 ? { simulatedFeeBps: 10 } : {}),
+    }) + "\n");
     await readSignals(recoverExit ? gateway.recoverExit : gateway.accept, gateway.runScope);
   } finally {
     await setup?.close?.();

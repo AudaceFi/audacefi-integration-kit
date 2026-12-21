@@ -40,7 +40,7 @@ function finalTokenMeta(encoded: string, profile: BenchProfile, player: string):
   const secondary = route ? Buffer.from(tx.instructions[2]!.data) : undefined;
   const result = benchAmounts(raw.toString(), input.decimals, output.decimals, price.readBigUInt64LE(8).toString(),
     price.readInt32LE(16), route ? "route" : buy ? "buy" : "sell", secondary?.readBigUInt64LE(8).toString(),
-    secondary?.readInt32LE(16), 20);
+    secondary?.readInt32LE(16), profile.singleSwapFeeBps ?? 20);
   const { vault, fee } = benchAddresses(profile);
   const makeRow = (mint: typeof token, owner: string, delta: bigint) => {
     const address = associatedAddress(owner, mint.devnet);

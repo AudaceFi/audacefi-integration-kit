@@ -14,10 +14,10 @@ import time
 import uuid
 
 if __package__:
-    from .signal_http_client import gateway_receipt
+    from .signal_http_client import check_fee_bps, gateway_receipt, unique_fields, verified_run_profile
     from .spot_symbols import normalize_spot_symbol
 else:
-    from signal_http_client import gateway_receipt
+    from signal_http_client import check_fee_bps, gateway_receipt, unique_fields, verified_run_profile
     from spot_symbols import normalize_spot_symbol
 
 
@@ -30,11 +30,14 @@ def sync_directory(directory):
             os.close(descriptor)
 
 
-def bind_run_scope(directory, scope):
+def bind_run_scope(directory, scope, *, expected_fee_bps=20):
+    check_fee_bps(expected_fee_bps)
     if not isinstance(scope, str) or not re.fullmatch(r"[0-9a-f]{64}", scope):
         raise ValueError("The gateway returned an invalid run scope.")
     marker = directory / "run-scope"
-    expected = (scope + "\n").encode("ascii")
+    # Existing one-line markers were created by the 20 bps runner.
+    marker_text = scope if expected_fee_bps == 20 else f"{expected_fee_bps}:{scope}"
+    expected = (marker_text + "\n").encode("ascii")
     try:
         info = marker.lstat()
     except FileNotFoundError:
@@ -52,7 +55,7 @@ def bind_run_scope(directory, scope):
             raise ValueError("The run scope marker is unsafe.")
         with marker.open("r+b") as existing:
             if existing.read(len(expected) + 1) != expected:
-                raise ValueError("Saved signals belong to another gateway scope.")
+                raise ValueError("Saved signals belong to another gateway scope or fee profile.")
             os.fsync(existing.fileno())
     sync_directory(directory)
 
@@ -112,13 +115,14 @@ def read_response(responses, timeout):
         raise TimeoutError("Timed out waiting for the gateway.") from error
     if not line or len(line) > 4096:
         raise RuntimeError("The gateway returned an invalid response.")
-    result = json.loads(line)
+    result = json.loads(line, object_pairs_hook=unique_fields)
     if not isinstance(result, dict):
         raise RuntimeError("The gateway returned an invalid response.")
     return result
 
 
-def wait_for_rank(child, responses, signal, run_scope, timeout):
+def wait_for_rank(child, responses, signal, run_scope, timeout, *, expected_fee_bps=20):
+    check_fee_bps(expected_fee_bps)
     sent = json.loads(signal)
     frame = json.dumps({"runScope": run_scope, "signal": signal.removesuffix(b"\n").decode("utf-8")},
                        separators=(",", ":")).encode("utf-8") + b"\n"
@@ -135,7 +139,7 @@ def wait_for_rank(child, responses, signal, run_scope, timeout):
         if (result.get("signalId") != sent["id"] or type(result.get("sequence")) is not int
                 or result["sequence"] != sent["sequence"]):
             raise RuntimeError("The gateway response does not identify the saved signal.")
-        receipt = gateway_receipt(result, sent)
+        receipt = gateway_receipt(result, sent, expected_fee_bps=expected_fee_bps)
         if receipt is None:
             if result.get("status") == "ranked":
                 print("Incomplete or inconsistent ranked receipt. Check the original journal before advancing.",
@@ -165,6 +169,8 @@ def main():
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--symbol", required=True)
     parser.add_argument("--target-bps", required=True, type=int)
+    parser.add_argument("--expected-fee-bps", choices=(10, 20), type=int,
+                        help="Optionally stop before sending if the verified spot fee differs from this rate.")
     parser.add_argument("--first-sequence", default=1, type=int)
     parser.add_argument("--timeout", default=600, type=int)
     parser.add_argument("--node", default="node")
@@ -179,7 +185,7 @@ def main():
         parser.error("Use a run directory with access limited to the operator.")
 
     cli = Path(__file__).resolve().parents[1] / "dist" / "ranked-signal-cli.js"
-    command = [args.node, str(cli), "--execute", "--operator", str(args.operator), "--emit-ready-scope"]
+    command = [args.node, str(cli), "--execute", "--operator", str(args.operator), "--emit-ready-profile"]
     if args.target == "official":
         command += ["--target", "official"]
     with subprocess.Popen(
@@ -190,16 +196,22 @@ def main():
         threading.Thread(target=read_responses, args=(child.stdout, responses), daemon=True).start()
         try:
             ready = read_response(responses, args.timeout)
-            if ready.get("status") != "ready" or ready.keys() != {"status", "runScope"}:
+            if ready.pop("status", None) != "ready" or "runScope" not in ready:
                 raise RuntimeError("The gateway did not provide its run scope.")
-            bind_run_scope(args.run_dir, ready["runScope"])
+            try:
+                scope, fee_bps = verified_run_profile(ready, expected_fee_bps=args.expected_fee_bps)
+            except RuntimeError as error:
+                print(str(error), file=sys.stderr)
+                raise
+            bind_run_scope(args.run_dir, scope, expected_fee_bps=fee_bps)
             entry = None
             for sequence, side, size in (
                 (args.first_sequence, "long", args.target_bps),
                 (args.first_sequence + 1, "flat", 0),
             ):
                 signal = saved_signal(args.run_dir, side, sequence, symbol, size)
-                result = wait_for_rank(child, responses, signal, ready["runScope"], args.timeout)
+                result = wait_for_rank(child, responses, signal, scope, args.timeout,
+                                       expected_fee_bps=fee_bps)
                 if side == "long":
                     entry = result
                 elif (entry is None or any(result[k] != entry[k] for k in ("accountId", "seasonId"))

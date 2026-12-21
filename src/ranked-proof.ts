@@ -63,8 +63,13 @@ export type RankedOperationStatus =
 
 /** Verify that this finalized operation is included in the server's leaderboard row. */
 export async function verifyRankedOperation({
-  journal, operationKey, origin, apiBasePath, genesisHash, seasonId, accountId, actor, category, playerPublicKey, usdcMint, readEvidence,
-}: RankedOperationContext & { journal: FileJournal; usdcMint: string; readEvidence: ReadRankedEvidence }): Promise<RankedOperationStatus> {
+  journal, operationKey, origin, apiBasePath, genesisHash, seasonId, accountId, actor, category, playerPublicKey, usdcMint,
+  singleSwapFeeBps = 20, readEvidence,
+}: RankedOperationContext & {
+  journal: FileJournal; usdcMint: string; singleSwapFeeBps?: 10 | 20; readEvidence: ReadRankedEvidence;
+}): Promise<RankedOperationStatus> {
+  // The standalone verifier retains its original 20 bps contract. Gateways always pass their pinned fee.
+  if (singleSwapFeeBps !== 10 && singleSwapFeeBps !== 20) throw new Error("INVALID_SINGLE_SWAP_FEE");
   uuid(seasonId);
   uuid(accountId);
   mint(playerPublicKey);
@@ -113,7 +118,7 @@ export async function verifyRankedOperation({
     if (amountInRaw !== reservation.amountInRaw) throw new Error("INDEXED_TRADE_AMOUNT_MISMATCH");
     const fee = BigInt(feeRaw);
     const usdcGross = reservation.tokenInMint === usdcMint ? BigInt(amountInRaw) : BigInt(amountOutRaw) + fee;
-    if (usdcGross > (1n << 64n) - 1n || fee !== usdcGross * 20n / 10_000n) {
+    if (usdcGross > (1n << 64n) - 1n || fee !== usdcGross * BigInt(singleSwapFeeBps) / 10_000n) {
       throw new Error("INDEXED_TRADE_FEE_MISMATCH");
     }
 

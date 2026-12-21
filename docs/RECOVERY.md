@@ -89,7 +89,7 @@ A `true` result means the journal has recorded `EXPIRED_UNSENT` with server atte
 
 ## Recover a ranked signal
 
-Stop the original gateway and keep the scoped journal, its inbox and the exact saved signal together. Use the same trusted operator module and one ingress for that journal. The supervised Python example resumes with the original run directory and reconstructs the frame from the saved `long.json` or `flat.json` and `run-scope`. Other producers can replay a JSONL envelope they saved before sending. On an official deployment, use the same reviewed origin and append `--target official`.
+Stop the original gateway and keep the scoped journal, its inbox and the exact saved signal together. Use the same trusted operator module and one ingress for that journal. The supervised Python example resumes with the original run directory and reconstructs the frame from the saved `long.json` or `flat.json` and `run-scope`. Restart with the same fee profile. Python verifies it against the saved marker automatically. An optional `--expected-fee-bps` check cannot override the profile or marker. Preserve the marker intact, including the `10:` prefix for 10 bps runs. The 20 bps marker retains its original scope-only format. If preparing a separate exit envelope, verify the rate and scope against the approved gateway and use only the 64 hexadecimal scope characters in `runScope`. Other producers can replay a JSONL envelope they saved before sending. On an official deployment, use the same reviewed origin and append `--target official`.
 
 ```sh
 cat /absolute/operator-state/saved-signal-envelope.jsonl | npm run --silent signal:live -- \
