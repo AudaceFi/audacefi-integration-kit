@@ -89,5 +89,5 @@ export function harness(actor:Operation["actor"]="trading_bot",category:Operatio
     },
   };
   const client=new AudaceFiClient({origin:"https://audacefi.synthetic.invalid",credential:()=>"synthetic-access-token",transport,writes:"explicitly-authorized"});
-  return {client,transport,operation,ports,state,target,quote,calls,faults,submissions,playerPrivateKey:pair.privateKey,counts:()=>({builds,signs})};
+  return {client,transport,operation,ports,state,target,quote,calls,faults,submissions,walletPrivateKey:pair.privateKey,counts:()=>({builds,signs})};
 }

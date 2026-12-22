@@ -20,7 +20,7 @@ async function restrict(path) {
   else await chmod(path, 0o600);
 }
 function secretOf(h) {
-  const { d, x } = h.playerPrivateKey.export({ format: "jwk" });
+  const { d, x } = h.walletPrivateKey.export({ format: "jwk" });
   return Buffer.concat([Buffer.from(d, "base64url"), Buffer.from(x, "base64url")]);
 }
 async function setup(t, kind = "buy", actor = "trading_bot", league = "crypto-bro") {
@@ -164,7 +164,7 @@ test("every stop before the first write is named and sends nothing", async t => 
     [s.withArg("--amount", "0.0000001"), "AMOUNT_TOO_PRECISE"], [s.withArg("--buy", h.operation.tokenInMint), "SAME_TOKEN"],
     [drop("--limit"), "LIMITS_REQUIRED"], [drop("--wallet"), "WALLET_REQUIRED"],
     [s.withArg("--wallet", join(s.root, "missing.json")), "WALLET_FILE_UNREADABLE"], [s.withArg("--buy", asset(99)), "TOKEN_NOT_ON_BENCH"],
-    [s.swap, "SECRET_REQUIRED", { env: {} }], [s.swap, "API_ADDRESS_NOT_PUBLISHED", { release: { ...h.release, apiOrigin: null } }],
+    [s.swap, "SECRET_REQUIRED", { env: {} }], [s.swap, "API_ADDRESS_NOT_PUBLISHED", { env: {}, release: { ...h.release, apiOrigin: null } }],
     [s.swap, "ACCOUNT_IS_NOT_A_BOT_OR_AN_AGENT", {}, () => { h.account.participantType = "human"; return () => { h.account.participantType = "trading_bot"; }; }],
     [s.swap, "WALLET_IS_NOT_THE_ENROLLED_ONE", {}, () => { const old = h.state.wallet.walletAddress; h.state.wallet.walletAddress = asset(9); return () => { h.state.wallet.walletAddress = old; }; }],
     [s.swap, "NO_ACTIVE_SEASON", {}, () => { const old = h.state.season.active; h.state.season.active = null; return () => { h.state.season.active = old; }; }],

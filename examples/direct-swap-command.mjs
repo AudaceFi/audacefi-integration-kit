@@ -138,9 +138,9 @@ export async function main(argv, deps = {}) {
     const events = async () => (await journal.read(o.key)).events;
     const secret = async (name, label) => env[name] || await readHidden(label, stdin, stderr);
     const connect = async (tokens, wallet) => {
-      const apiKey = await secret("AUDACEFI_API_KEY", "AudaceFi API key"), endpoint = await secret("AUDACEFI_RPC_URL", "Solana devnet RPC address");
       const pins = deps.release ?? kit.DEVNET_RELEASE;
       if (pins.apiOrigin === null) throw new Stop("API_ADDRESS_NOT_PUBLISHED");
+      const apiKey = await secret("AUDACEFI_API_KEY", "AudaceFi API key"), endpoint = await secret("AUDACEFI_RPC_URL", "Solana devnet RPC address");
       const client = new kit.AudaceFiClient({ origin: pins.apiOrigin, credential: () => apiKey, writes: "explicitly-authorized",
         ...(deps.apiTransport ? { transport: deps.apiTransport } : {}) });
       const rpc = new kit.SolanaRpcReader({ endpoint, ...(deps.rpcTransport ? { transport: deps.rpcTransport } : {}) });
