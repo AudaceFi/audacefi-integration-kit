@@ -39,7 +39,7 @@ export function harness(actor:Operation["actor"]="trading_bot",category:Operatio
   const submissions = new Map<string, Submission>();
   const signatures = new Map<string, string>();
   let builds=0,signs=0;
-  const faults={lostSubmit:false,badSubmitBinding:false,rejectPath:"",stateEdit:null as null|((v:any)=>void),quoteEdit:null as null|((v:any)=>void)};
+  const faults={lostSubmit:false,dropSubmit:false,badSubmitBinding:false,rejectPath:"",stateEdit:null as null|((v:any)=>void),quoteEdit:null as null|((v:any)=>void)};
   const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers:{"content-type":"application/json"}});
   const transport:FetchPort=async(url,init)=>{
     const path=new URL(url).pathname,method=init.method!,body=init.body?JSON.parse(String(init.body)):null;
@@ -52,6 +52,8 @@ export function harness(actor:Operation["actor"]="trading_bot",category:Operatio
     const intentId = path.split("/").at(-2)!;
     if(path.endsWith("/signature")){signatures.set(intentId,body.signature);return json({intentId,status:"signed"});}
     if(path.endsWith("/submit-durable")){
+      // The request never reaches the server: it keeps no record of the signed transaction.
+      if(faults.dropSubmit)throw new Error("transport-failure-private-material");
       const checked=inspectTransaction(body.transaction,player,target.allowedPrograms,true);
       const playerSignature=signatures.get(intentId);
       assert.ok(playerSignature);
@@ -87,5 +89,5 @@ export function harness(actor:Operation["actor"]="trading_bot",category:Operatio
     },
   };
   const client=new AudaceFiClient({origin:"https://audacefi.synthetic.invalid",credential:()=>"synthetic-access-token",transport,writes:"explicitly-authorized"});
-  return {client,transport,operation,ports,state,target,quote,calls,faults,counts:()=>({builds,signs})};
+  return {client,transport,operation,ports,state,target,quote,calls,faults,submissions,playerPrivateKey:pair.privateKey,counts:()=>({builds,signs})};
 }

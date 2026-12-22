@@ -27,11 +27,13 @@ export function wireOperator(input: {
     ...(input.rpcCredential ? { bearer: input.rpcCredential } : {}) });
   const adapters = createReferenceAdapters({ profile: input.profile,
     client, rpc, wallet: input.wallet });
+  // Without `recovery` the journal keeps no copy of the signed transaction, and a lost send cannot be checked later.
+  const ports = { ...adapters.ports, recovery: adapters.recovery };
   return {
     bot: (journal: FileJournal, operation: Omit<Operation, "actor">) =>
-      runTradingBot({ client, journal, operation, ports: adapters.ports }),
+      runTradingBot({ client, journal, operation, ports }),
     agent: (journal: FileJournal, operation: Omit<Operation, "actor">) =>
-      runAiAgent({ client, journal, operation, ports: adapters.ports }),
+      runAiAgent({ client, journal, operation, ports }),
     finalize: (journal: FileJournal, operationKey: string) =>
       finalizeOperation(client, journal, operationKey, adapters.verifyFinal),
   };
@@ -73,7 +75,7 @@ Only classic SPL Token, its standard associated accounts and the pinned upgradea
 
 ## Resource and transport bounds
 
-`SolanaRpcReader` accepts one explicit HTTPS endpoint without userinfo, query or fragment, with an optional separate bearer callback. Prefer that callback to a provider token in the path: the full endpoint stays private and only its `origin` is exposed, but a path token still travels in every request URL. It permits only the nine implemented read methods. Defaults are a10second deadline and2MiB response cap, configurable within constructor bounds (at most60seconds and4MiB). Credentials, transport and response-body time are bounded. Requests omit cookies, refuse redirects and bind JSON-RPC response IDs; errors discard raw bodies and causes. Import/constructor sends nothing. An injected `RpcPort` must preserve these guarantees itself.
+`SolanaRpcReader` accepts one explicit HTTPS endpoint without userinfo or fragment, with an optional separate bearer callback. A provider key in the query, such as `https://devnet.helius-rpc.com/?api-key=...`, or in the path is accepted. The full endpoint stays private: only its `origin` is exposed, and no error or journal record contains it. A key in the URL still travels in every request URL, so prefer the callback when your provider supports it. It permits only the nine implemented read methods. Defaults are a10second deadline and2MiB response cap, configurable within constructor bounds (at most60seconds and4MiB). Credentials, transport and response-body time are bounded. Requests omit cookies, refuse redirects and bind JSON-RPC response IDs; errors discard raw bodies and causes. Import/constructor sends nothing. An injected `RpcPort` must preserve these guarantees itself.
 
 A complete successful operation performs five full plan verifications, including one inside the wallet adapter after obtaining its public key. With absent output/price accounts, the bounded path uses at most49RPC reads and15API requests before finalization. One explicit finalization adds at most4RPC reads and2API requests: **53RPC reads and17API requests total** for this path. Synthetic tests check this bound. Account snapshots are limited to100accounts; the build cache holds at most8 plans, with a120second age limit checked during explicit calls. No background eviction, retry, polling or scheduler exists.
 
