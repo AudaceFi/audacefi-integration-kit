@@ -217,6 +217,7 @@ test("capability inventory keeps networking in the explicit client, outside the 
     "./solana.ts",
     "./rpc.ts",
     "./bench.ts",
+    "./devnet-profile.ts",
     "./reference.ts",
     "./signals.ts",
     "./ranked-signal.ts",
