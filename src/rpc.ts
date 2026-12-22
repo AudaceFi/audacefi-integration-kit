@@ -7,12 +7,12 @@ export interface RpcPort { call(method: ReadMethod, params: readonly unknown[]):
 export class RpcError extends Error { readonly code: string; constructor(code: string) { super(code); this.code = code; this.name = "RpcError"; } }
 /** Explicit, read-method-only JSON-RPC transport. Construction performs no I/O. */
 export class SolanaRpcReader implements RpcPort {
-  /** Origin only: a provider path may carry a token and stays private. */
+  /** Origin only: a provider path or query may carry a key and stays private. */
   readonly origin: string;
   #endpoint: string; #transport: FetchPort; #auth: (() => string | Promise<string>) | undefined; #timeout: number; #max: number; #id = 0;
   constructor(options: { endpoint: string; transport?: FetchPort; bearer?: () => string | Promise<string>; timeoutMs?: number; maxResponseBytes?: number }) {
     let url: URL; try { url = new URL(options.endpoint); } catch { throw new RpcError("INVALID_RPC_ENDPOINT"); }
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new RpcError("INVALID_RPC_ENDPOINT");
+    if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new RpcError("INVALID_RPC_ENDPOINT");
     this.#endpoint = url.href; this.origin = url.origin;
     this.#transport = options.transport ?? ((url, init) => globalThis.fetch(url, init));
     this.#auth = options.bearer;
