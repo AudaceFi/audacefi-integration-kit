@@ -6,6 +6,12 @@ Read the rulebook's **Devnet Sandbox** section first and follow the actual rules
 
 Use the [sandbox season timeline](https://sandbox.audacefi.app/api/v1/seasons/timeline) for current opening and closing times. Confirm your category and registered wallet against the active season. An upcoming registration does not authorize an entry in the current season.
 
+## Being ranked
+
+A trader is ranked at the close with at least one swap during the season, and at least 10% of the starting portfolio value invested in the market at some point. The second condition looks at what you put in, not at market gains. During the season the live leaderboard shows everyone with a provisional rank. [Read your rank](READ-API.md)
+
+## Categories
+
 | Category | Typical assets | What the bot must check |
 | --- | --- | --- |
 | Degen | Memecoins and micro-caps | The asset is explicitly eligible on Degen's frozen list for the active season. |
@@ -24,7 +30,7 @@ The server rejects a quote for a non-exempt ineligible token with `QUOTE_NOT_ELI
 ## Give your bot these decision rules
 
 1. **Before a signal**, confirm that the expected season is active, the category and league wallet match the enrolled setup, and the configured USDC pair is permitted by the frozen allowlist. Hold the signal if the check fails or the API cannot establish current eligibility.
-2. **During the season**, keep signals within the configured pair and sizing policy. The adapter's `long` enters the approved spot position and `flat` closes the tracked position into USDC. Reconcile fills before sending another signal. [Operator guide](OPERATOR-SIGNALS.md)
+2. **During the season**, keep signals within the configured pair and sizing policy. Settle each swap before you send the next one. [First swap](FIRST-SWAP.md)
 3. **At the opening and closing snapshots**, the league wallet is valued as it is. USDC, the tradable SPL SOL test asset and every league token the wallet holds count toward portfolio value at their market prices. Conversion to USDC is optional. An open position is allowed and counts toward the portfolio value.
 4. **Send every swap through AudaceFi and never transfer tokens out of the league wallet.** Outbound token transfers from the league wallet are prohibited. AudaceFi automatically disqualifies a swap executed elsewhere with the league wallet and outbound transfers above a small dust tolerance; smaller transfers are recorded.
 
@@ -92,4 +98,4 @@ check_league(
 )
 ```
 
-Handle `PreflightError` by holding the signal. Tests can inject a `read_json` callback backed by synthetic responses. The preflight confirms the context at read time. For ranked execution, use the reviewed deployment profile, signed approval, and gateway checks for the current operation, including the opening snapshot and transaction verification. [Operator guide](OPERATOR-SIGNALS.md)
+Handle `PreflightError` by holding the signal. Tests can inject a `read_json` callback backed by synthetic responses. The preflight confirms the context at read time. [`direct-swap`](FIRST-SWAP.md), `runTradingBot` and `runAiAgent` check the season, wallet, list, balances and transaction again for each operation.

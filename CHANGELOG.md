@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add [your first devnet swap](docs/FIRST-SWAP.md) and `examples/direct-swap.mjs`: one command per swap, JSON on standard output, distinct exit codes for confirmed, refused, unknown and failed on chain. The same command with the same key never makes a second swap. An example signer reads a private local key file; the kit still never receives the key.
+- `runTradingBot` and `runAiAgent` are the official way to trade. The ranked signal gateway (`signal:live`, `signal:http` and the signed approvals) is experimental and frozen.
+- Ship the pins of the devnet bench with the kit. `openDevnetBench` compares them with the API and the chain before any write, and loads only the tokens you trade. The API address stays empty until it is confirmed.
+- Keep the signed transaction in the documented wiring, and document how to continue after a lost send.
+- Accept RPC addresses that carry a provider key in the query. The key stays out of errors, journals and `origin`.
+- Add [reads for your bot or agent](docs/READ-API.md) and the ranking conditions to the league rules. Add `readAccount` and `readBench` to the client.
+- Support Node 22.18+, 24 and 26. Installing from Git now builds an importable package. Continuous integration covers the three versions, plus Windows and macOS.
+- Guide bot and agent setup: league discovery in the Python preflight, clearer enrollment and funding steps, and validation of gateway receipts in Python.
+- Let the ranked gateway use the verified spot fee, 10 or 20 basis points, instead of a fixed 20, and bind it to run scopes and receipts.
+
 ## 1.2.5
 
 - Update the league guide for Season 4. The league wallet is valued as it is at the opening and closing snapshots. The USDC-only requirement, snapshot dust limits, and 0.1 native SOL ceiling have been removed. Open positions are allowed at both snapshots, and converting to USDC before a snapshot remains compliant.

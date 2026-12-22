@@ -21,6 +21,7 @@ export type { BenchProfile } from "./bench.ts";
 export { SolanaRpcReader, RpcError } from "./rpc.ts";
 export type { RpcPort, ReadMethod } from "./rpc.ts";
 export type { Allowlist, RequestGuard } from "./client.ts";
+// Experimental and frozen: the ranked signal gateway and its approvals. The official door is `runTradingBot` and `runAiAgent`.
 export { parseSpotSignal, prepareSpotSignalFromJournal } from "./signals.ts";
 export type { SpotSignal, SpotSignalPolicy, SpotSignalHoldings, SpotSignalPlan, SpotSignalLimits } from "./signals.ts";
 export { createOfficialRankedSignalGateway, createRankedSignalGateway, officialRankedApprovalBindings, SOLANA_DEVNET_GENESIS } from "./ranked-signal.ts";

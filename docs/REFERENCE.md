@@ -1,6 +1,6 @@
 # AudaceFi devnet reference adapter
 
-`createReferenceAdapters` supplies target checks, a concrete transaction builder, semantic verification, wallet delegation and finality verification for the source-reviewed AudaceFi bench protocol. Both `runAiAgent` and `runTradingBot` use the same suite. Import and construction are inert. No real endpoint, wallet provider, credential or executable strategy is bundled.
+`createReferenceAdapters` supplies target checks, a concrete transaction builder, semantic verification, wallet delegation and finality verification for the source-reviewed AudaceFi bench protocol. Both `runAiAgent` and `runTradingBot` use the same suite. Import and construction are inert. The kit bundles the public pins of one deployment, the devnet bench. No RPC endpoint, wallet provider, credential or strategy is bundled.
 
 **Complete AudaceFi onboarding to obtain the individual API key for your own account before any real connection, for either actor type.** Installation and synthetic tests grant no access. The API key, optional RPC credential, player wallet and AudaceFi server cosigner are distinct authorities.
 
@@ -42,9 +42,34 @@ export function wireOperator(input: {
 
 Open the journal separately with an approved fixed input budget and controlled absolute directory; see [RECOVERY](RECOVERY.md). `WalletPort.publicKey()` returns the current player's base58 public key. `signTransaction(unsignedBase64)` returns the same legacy transaction with only the player's Ed25519 signature added. The wallet manages its own key and user approval. The starter does not load private keys, select a wallet, authorize a trade or produce the server signature. Wallet refusal, key change, extra signature or message mutation stops the flow conservatively.
 
+### With the published devnet profile
+
+For the AudaceFi devnet bench, `openDevnetBench` replaces the hand-written profile. Its pins come from the kit release (`DEVNET_RELEASE`), never from an API answer.
+
+```ts
+import { AudaceFiClient, DEVNET_API_ORIGIN, SolanaRpcReader, openDevnetBench, runTradingBot,
+  type FileJournal, type Operation, type WalletPort } from "../dist/index.js";
+
+export async function tradeOnce(input: { apiKey: () => string; rpcEndpoint: string; wallet: WalletPort;
+  journal: FileJournal; operation: Omit<Operation, "actor"> }) {
+  if (DEVNET_API_ORIGIN === null) throw new Error("API_ADDRESS_NOT_PUBLISHED");
+  const client = new AudaceFiClient({ origin: DEVNET_API_ORIGIN, credential: input.apiKey, writes: "explicitly-authorized" });
+  const { adapters } = await openDevnetBench({ client, rpc: new SolanaRpcReader({ endpoint: input.rpcEndpoint }), wallet: input.wallet,
+    tokens: [input.operation.tokenInMint, input.operation.tokenOutMint] });
+  return runTradingBot({ client, journal: input.journal, operation: input.operation, ports: adapters.ports });
+}
+```
+
+Before it returns, it compares the pins with `GET /v1/devnet/bench` (`DEVNET_PROFILE_API_MISMATCH`) and with finalized accounts on your own RPC (`GENESIS_MISMATCH`, `UNVERIFIED_PROGRAM_DEPLOYMENT`, `UNVERIFIED_BENCH_CONFIG`). It only reads. `adapters.ports` already carries `recovery`.
+
+Know its limits:
+- The devnet twin of each token other than USDC comes from the API. The chain check covers its decimals, not its identity.
+- The API does not serve the fee rate yet. The published rate is a pin of this kit, tied to the pinned program bytes.
+- A program upgrade, a changed bench setting or the end of the `apiApproval` window (2027-03-22) stops this version until a new release.
+
 ## Deployment profile and trust
 
-Supply the required `BenchProfile` fields through reviewed application configuration. AudaceFi supplies the official deployment profile and issuer trust anchor. The operator supplies the local signer, key callback, policy and current signed approval. [Official operator setup](OPERATOR-SIGNALS.md)
+For any other reviewed deployment, supply the `BenchProfile` fields through your own application configuration.
 
 | Field | Required qualification |
 | --- | --- |
@@ -54,14 +79,14 @@ Supply the required `BenchProfile` fields through reviewed application configura
 | `programId`, `programData`, `programDataSha256` | Authorized upgradeable bench program, its ProgramData account and SHA256 of the **entire raw ProgramData account**, including metadata. Upgrade or metadata change invalidates the pin. |
 | `admin`, `poster`, `freshnessSeconds` | Expected bench configuration and server price-poster identity. Freshness must be1..86400seconds. |
 | `usdcMainnet`, `mappings` | USDC identity and unique mainnet identity/devnet mint pairs with verified0..9decimals. Between2and64 mappings. |
-| `singleSwapFeeBps` | Required for ranked and official deployments. Pin 10 or 20 to the independently reviewed ProgramData hash. Only the legacy unranked bench allows omission and defaults to 10. |
+| `singleSwapFeeBps` | Required for ranked and official deployments. Pin 10 or 20 to the independently reviewed ProgramData hash. The direct path allows omission and defaults to 10. |
 | `apiApproval` | Operator attestation of a separately qualified API deployment: protocol `audacefi.bench.submission.v1`, `validFromMs` and `expiresAtMs`. The adapter checks the window, including after waits. It does **not** discover or certify server route availability from this attestation. No automatic renewal. |
 
 The reference suite clones and freezes this profile. Keep endpoints, clocks, application code, transports and wallet callbacks within your trusted deployment boundary. Replacing them with malicious functions defeats the trust model. An approved provider can still give incorrect responses; this reader does not implement consensus verification. Do not derive trust pins from the same untrusted response being checked. The current profile supports only a deliberately approved devnet bench, never a generic network or mainnet executor.
 
 ## Concrete supported protocol
 
-The builder emits legacy transactions with exactly two writable signer slots: player fee payer and the configured server poster. Instruction order is idempotent output associated-token-account creation, one or two `post_price` instructions bound to the quote, then `swap` or `swap_route`. A BUY deducts the configured fee from gross USDC input. A SELL deducts it from gross USDC output. The legacy profile uses 10 bps. Both ranked profiles require an explicit 10 or 20 bps rate. The gateway verifies that same rate in finalized official balances, indexed fills and saved receipts. The official proxy also requires the pinned Solana devnet genesis and an approval window of at most one hour. Token-to-token routes charge 20 bps in the output token. Integer arithmetic follows checked u128 intermediates, floor division and positive u64 results. Route gross/fee/net must match the quoted amounts exactly.
+The builder emits legacy transactions with exactly two writable signer slots: player fee payer and the configured server poster. Instruction order is idempotent output associated-token-account creation, one or two `post_price` instructions bound to the quote, then `swap` or `swap_route`. A BUY deducts the configured fee from gross USDC input. A SELL deducts it from gross USDC output. The published devnet profile uses 10 bps. Both gateway profiles require an explicit 10 or 20 bps rate. The gateway verifies that same rate in finalized official balances, indexed fills and saved receipts. The official proxy also requires the pinned Solana devnet genesis and an approval window of at most one hour. Token-to-token routes charge 20 bps in the output token. Integer arithmetic follows checked u128 intermediates, floor division and positive u64 results. Route gross/fee/net must match the quoted amounts exactly.
 
 The semantic checker decodes the final message and checks exact instruction data, account order, mapped mints, signers, payer and privileges after transaction-wide union. It refuses extra instructions, changed prices or amounts, privilege escalation and unknown builds. Builder and checker share the declarative protocol plan; independent review and independently computed ABI/math/PDA vectors are required assurance beyond their mutual agreement.
 

@@ -1,5 +1,7 @@
 # Send signals from a Python bot
 
+> **Experimental and frozen.** The official way to trade is [one command](FIRST-SWAP.md), or `runTradingBot` and `runAiAgent` from TypeScript. The ranked signal gateway stays in this repository without new work, and no approval is issued for it.
+
 [`signal_http_client.py`](../examples/signal_http_client.py) is an importable Python 3.11+ example that uses the standard library. Run the bot and the [local HTTP receiver](OPERATOR-SIGNALS.md#start-the-gateway) on the same trusted host. The same client can send to the [isolated validation receiver](ADAPTER.md#local-http-receiver). Only the receiver needs the AudaceFi account and wallet setup. The bot needs the separate local receiver token and its own saved signal state. Supply the token from your bot's approved secret provider and keep it out of arguments, signal payloads and logs.
 
 ## Prepare and send one signal

@@ -4,7 +4,7 @@ The kit contains connection code for AI agents and trading bots, a narrow devnet
 
 ## Locally qualified scope
 
-The reference toolchain is Node 24.22.1 and npm 11.19.1. Type checks, synthetic tests, build, content checks and text hygiene run without product access. Use a native Linux temporary filesystem for a full Ubuntu run under WSL, including the POSIX journal-directory permission test. The Windows suite skips that test and needs permission to create directory junctions for the filesystem hygiene tests. Record the platform and test results for the exact proposed revision.
+Supported runtimes are Node 22.18 or later in the 22 line, 24 or 26. Type checks, synthetic tests, build, content checks and text hygiene run without product access. Use a native Linux temporary filesystem for a full Ubuntu run under WSL, including the POSIX journal-directory permission test. The Windows suite skips that test and needs permission to create directory junctions for the filesystem hygiene tests. Record the platform and test results for the exact proposed revision.
 
 Tests exercise the client through injected transports and ephemeral local signing fixtures. The reference suite includes independent protocol, address and arithmetic vectors as well as failure, approval-expiry and ambiguous-finality cases. Builder/checker agreement alone is insufficient assurance. See [REFERENCE](REFERENCE.md) for the supported transaction forms, request bounds, supplied deployment pins and provider trust assumptions.
 
@@ -24,8 +24,8 @@ Audit conclusions apply only to their exact reviewed source revision, hosting st
 
 ## Real integration qualification
 
-Official activation requires a qualified AudaceFi deployment and a release package with its deployment profile, issuer trust information and an active signed approval. AudaceFi supplies the profile and issuer information through a separate release process. The package and issuance channel are pending. Operators independently verify the provenance and currency of the pins they configure, as well as their RPC provider, wallet callbacks and decision policy. An unavailable durable route blocks execution without fallback to cosign, direct RPC or an exchange executor. Preserve write opt-in, journal budgets, unresolved-operation blocking, exact-transaction reconciliation and verified finality.
+The direct path needs no signed approval. Each kit release ships the pins of the devnet bench and refuses to start when the API or the chain differs. The ranked gateway is frozen and no approval is issued for it. Operators independently verify any other pins they configure, as well as their RPC provider, wallet callbacks and decision policy. An unavailable durable route blocks execution without fallback to cosign, direct RPC or an exchange executor. Preserve write opt-in, journal budgets, unresolved-operation blocking, exact-transaction reconciliation and verified finality.
 
-On a qualified deployment, the account-scoped receipt reports the provisional rank and valuation time from AudaceFi. The kit checks that the response refers to the same intent and transaction and verifies chain finality independently. Evidence from an earlier isolated validation is limited to that run’s recorded revisions and environment.
+Evidence from an earlier isolated validation is limited to that run’s recorded revisions and environment.
 
 Any real target test, enrollment, credential provisioning, signing or execution needs a distinct authorized scope and review. See [CONNECTING](CONNECTING.md), [RECOVERY](RECOVERY.md) and [SUPPORT](SUPPORT.md). Apache-2.0 licenses the original source; it does not grant service access or replace third-party obligations.

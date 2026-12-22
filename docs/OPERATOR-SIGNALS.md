@@ -1,5 +1,7 @@
 # Connect your bot or agent to AudaceFi
 
+> **Experimental and frozen.** The official way to trade is [one command](FIRST-SWAP.md), or `runTradingBot` and `runAiAgent` from TypeScript. The ranked signal gateway stays in this repository without new work, and no approval is issued for it.
+
 An external strategy sends a small signal to the kit. The kit turns an approved `long` or `flat` into a spot operation in an AudaceFi Crypto Bro or Degen season on Solana devnet. Any language can produce the signal. The source strategy can run off-chain and can trade futures, options, prediction markets or other instruments in its own venue.
 
 Use the [league rules guide](LEAGUE-RULES.md) to give the strategy the competition objective, snapshot valuation and category rules. Its Python preflight checks the season, wallet and pair against the API before the strategy emits a signal.
@@ -14,7 +16,7 @@ The official `signal:live` and `signal:http` targets require an AudaceFi-issued 
 | Independently verified spot program with an explicit 10 or 20 bps rate, current signed approval and opening snapshot | Hold the signal. Program and mint data from `GET /v1/devnet/bench` alone cannot certify fees or authorization. |
 | The proxy confirms the current credential's scopes, supports exact input binding on replay, and provides per-intent ranking evidence | Keep the official gateway disabled if the deployment lacks these capabilities. Never infer a rank from submission or a balance change. |
 
-`runTradingBot` and `runAiAgent` are lower-level TypeScript helpers for a separately qualified durable deployment. The standard client accepts `apiBasePath: "/api"` for reads. Proxy writes require the official guarded client. Never switch endpoints or bypass the gateway to work around a refusal.
+`runTradingBot` and `runAiAgent` need none of the approvals on this page. The standard client accepts `apiBasePath: "/api"` for reads. Proxy writes require the official guarded client. A refusal is an answer: never switch endpoints to work around it.
 
 ## Set up your AudaceFi operator
 
