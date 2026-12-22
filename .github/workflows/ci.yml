@@ -7,7 +7,14 @@ permissions:
   contents: read
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 22.24.0 }
+          - { os: ubuntu-latest, node: 24.24.0 }
+          - { os: ubuntu-latest, node: 26.15.1 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -15,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.22.1
+          node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - name: Test the Python examples
@@ -41,3 +48,37 @@ jobs:
             });
           '
       - run: npm run demo && npm run replay -- --scenario stale && npm run replay -- --strategy model-fixture
+      - name: Install the package from Git and import it
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
+          npm init --yes > /dev/null
+          npm install --no-audit --no-fund "git+file://$GITHUB_WORKSPACE"
+          node --input-type=module -e '
+            const kit = await import("audacefi-integration-kit");
+            for (const name of ["runTradingBot", "runAiAgent", "FileJournal"]) {
+              if (typeof kit[name] !== "function") throw new Error("MISSING_EXPORT: " + name);
+            }
+          '
+  # The journal depends on file locks, permissions and link checks that differ between systems.
+  systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.24.0
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+        env:
+          # The journal refuses linked or short-name ancestors, which the default temporary directories have here.
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
