@@ -22,13 +22,14 @@ function decode58(text) {
   return bytes;
 }
 
-/** Windows: only this account, SYSTEM and Administrators may appear. The last two can read any file on the machine anyway. */
+/** Windows: only this account, SYSTEM and Administrators may appear. The last two can read any file on the machine anyway.
+ *  "LA" is the built-in Administrator account, always a member of Administrators: it is also how `icacls` names this account on many Windows servers. */
 export function privateAccessList(sddl, user) {
   // `icacls /save` writes security identifiers, never names that change with the language of Windows.
   if (!/^D:[A-Z]*(\([^()]*\))+$/.test(sddl)) return false;
   return [...sddl.matchAll(/\(([^()]*)\)/g)].every(([, entry]) => {
     const parts = entry.split(";");
-    return parts[0] === "D" || (parts[0] === "A" && parts.length === 6 && [user, "SY", "BA", "S-1-5-18", "S-1-5-32-544"].includes(parts[5]));
+    return parts[0] === "D" || (parts[0] === "A" && parts.length === 6 && [user, "SY", "BA", "LA", "S-1-5-18", "S-1-5-32-544"].includes(parts[5]));
   });
 }
 async function privateOnWindows(path) {

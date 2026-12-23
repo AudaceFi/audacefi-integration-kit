@@ -303,6 +303,9 @@ test("the example signer refuses a key file that others can read", async t => {
 test("a Windows access list passes only with this account, SYSTEM and Administrators", () => {
   const me = "S-1-5-21-1-2-3-1001", allow = sid => `(A;;FA;;;${sid})`;
   assert.ok(privateAccessList("D:PAI" + allow(me), me));
+  // The built-in Administrator, the usual account of a rented Windows server, is written "LA" and never by its identifier.
+  assert.ok(privateAccessList("D:PAI" + allow("LA"), "S-1-5-21-1-2-3-500"));
+  assert.equal(privateAccessList("D:PAI" + allow("LA") + allow("LG"), "S-1-5-21-1-2-3-500"), false);
   assert.ok(privateAccessList("D:AI" + allow("SY") + allow("BA") + allow(me) + "(D;;FA;;;WD)", me));
   for (const other of ["WD", "BU", "AU", "S-1-5-21-1-2-3-1002"]) assert.equal(privateAccessList("D:PAI" + allow(me) + allow(other), me), false, other);
   for (const sddl of ["", "D:PAI", "D:NO_ACCESS_CONTROL", "D:(XA;;FA;;;WD;(a==1))", "D:PAI(OA;;FA;;;" + me + ")"]) assert.equal(privateAccessList(sddl, me), false, sddl);
