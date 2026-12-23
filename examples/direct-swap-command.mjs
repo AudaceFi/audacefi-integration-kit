@@ -97,12 +97,17 @@ function standing(events) {
   if (events.some(e => e.replayed)) return { outcome: "unknown", settled: false };
   return { outcome: "refused", settled: false };
 }
-const NEXT = {
+/** Every value of `next`. The first four follow the outcome, the others name an exception to it. */
+export const NEXT = Object.freeze({
   confirmed: "DONE",
   failed: "NO_SWAP_HAPPENED_USE_A_NEW_KEY",
   unknown: "RUN_THE_SAME_COMMAND_AGAIN",
   refused: "FIX_THE_CAUSE_THEN_USE_A_NEW_KEY",
-};
+  closed: "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY",
+  earlier: "SETTLE_THE_EARLIER_KEY_FIRST",
+  elsewhere: "SETTLE_THIS_KEY_IN_ITS_FIRST_DIRECTORY",
+  expired: "CONFIRM_WITH_ANOTHER_RPC_PROVIDER_THEN_USE_A_NEW_STATE_DIR_AND_A_NEW_KEY",
+});
 
 /** `deps` replaces the environment, the kit and its transports in tests. Returns the exit code after writing one JSON line. */
 export async function main(argv, deps = {}) {
@@ -115,6 +120,8 @@ export async function main(argv, deps = {}) {
     const { outcome, settled } = standing(events), signed = events.find(e => e.stage === "SIGNED");
     Object.assign(report, { outcome, code, sent: outcome === "unknown" ? null : outcome !== "refused", blocked: !settled,
       intentId: events.find(e => e.intentId)?.intentId ?? null, txid: outcome === "refused" ? null : signed?.playerSignature ?? null });
+    // This directory never signed anything for a replayed key, so running the command again here can never settle it.
+    if (outcome === "unknown" && !signed) report.next = NEXT.elsewhere;
   };
   try {
     o = readOptions(argv);
@@ -176,10 +183,11 @@ export async function main(argv, deps = {}) {
         const proof = remote.submission || remote.resultStatus ? null : await adapters.verifyUnsentExpiry(
           { txid: signed.playerSignature, playerPublicKey: signed.playerPublicKey, messageHash: signed.messageHash, transactionHash: signed.transactionHash },
           { genesisHash: signed.genesisHash, origin: client.origin }, { transaction: saved.transaction, lastValidBlockHeight: saved.build.lastValidBlockHeight });
-        if (proof?.status === "expired") Object.assign(report, { outcome: "refused", sent: false, code: "EXPIRED_AND_ABSENT" });
+        if (proof?.status === "expired") Object.assign(report, { outcome: "refused", sent: false, code: "EXPIRED_AND_ABSENT", next: NEXT.expired });
+        // With a server record, a co-signed copy exists. Its absence would then rest on one RPC provider alone, so this stays unknown.
         else report.code = proof ? "NOT_PROVEN_LOST" : "THE_SERVER_HAS_IT";
       }
-      if (report.outcome === "refused" && report.blocked) report.next = "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY";
+      if (report.outcome === "refused" && report.blocked) report.next ??= NEXT.closed;
     } else if (entry) {
       entered = true;
       const saved = (await journal.readRecovery(o.key)).operation;
@@ -242,7 +250,7 @@ export async function main(argv, deps = {}) {
     else if (entered && report.outcome === "refused") Object.assign(report, { outcome: "unknown", sent: null, blocked: true });
   } finally { release?.(); }
   report.next ??= report.outcome === "refused" && report.blocked ?
-    (report.operationKey && report.intentId === undefined ? "SETTLE_THE_EARLIER_KEY_FIRST" : "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY") : NEXT[report.outcome];
+    (report.operationKey && report.intentId === undefined ? NEXT.earlier : NEXT.closed) : NEXT[report.outcome];
   stdout.write(JSON.stringify(report) + "\n");
   return EXIT[report.outcome];
 }

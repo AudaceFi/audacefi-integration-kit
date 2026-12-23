@@ -39,13 +39,13 @@ export function harness(actor:Operation["actor"]="trading_bot",category:Operatio
   const submissions = new Map<string, Submission>();
   const signatures = new Map<string, string>();
   let builds=0,signs=0;
-  const faults={lostSubmit:false,dropSubmit:false,badSubmitBinding:false,rejectPath:"",stateEdit:null as null|((v:any)=>void),quoteEdit:null as null|((v:any)=>void)};
+  const faults={lostSubmit:false,dropSubmit:false,badSubmitBinding:false,rejectPath:"",rejectStatus:503,stateEdit:null as null|((v:any)=>void),quoteEdit:null as null|((v:any)=>void)};
   const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers:{"content-type":"application/json"}});
   const transport:FetchPort=async(url,init)=>{
     const path=new URL(url).pathname,method=init.method!,body=init.body?JSON.parse(String(init.body)):null;
     assert.equal(init.redirect,"error");assert.equal(init.credentials,"omit");
     calls.push({path,method,body});
-    if(faults.rejectPath && path.endsWith(faults.rejectPath))return json({message:"private-body-not-retained"},503);
+    if(faults.rejectPath && path.endsWith(faults.rejectPath))return json({message:"private-body-not-retained"},faults.rejectStatus);
     if(path==="/v1/me/state"){const v=structuredClone(state);faults.stateEdit?.(v);return json(v);}
     if(path==="/v1/swap-intents"){assert.equal(body.category,category.replace("-","_"));assert.equal(body.surface,"api");return json({intentId:quote.intentId,status:"built",replayed:false});}
     if(path.endsWith("/quote")){const v=structuredClone(quote);faults.quoteEdit?.(v);return json(v);}

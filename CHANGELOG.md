@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add [your first devnet swap](docs/FIRST-SWAP.md) and `examples/direct-swap.mjs`: one command per swap, JSON on standard output, distinct exit codes for confirmed, refused, unknown and failed on chain. The same command with the same key never makes a second swap. An example signer reads a private local key file; the kit still never receives the key.
+- Add [your first devnet swap](docs/FIRST-SWAP.md) and `examples/direct-swap.mjs`: one command per swap, JSON on standard output, distinct exit codes for confirmed, refused, unknown and failed on chain. The same command with the same key never makes a second swap. A key already used in your account reads as unknown, never as refused. An example signer reads a private local key file; the kit still never receives the key.
 - `runTradingBot` and `runAiAgent` are the official way to trade. The ranked signal gateway (`signal:live`, `signal:http` and the signed approvals) is experimental and frozen.
 - Ship the pins of the devnet bench with the kit. `openDevnetBench` compares them with the API and the chain before any write, and loads only the tokens you trade. The API address stays empty until it is confirmed.
 - Keep the signed transaction in the documented wiring, and document how to continue after a lost send.

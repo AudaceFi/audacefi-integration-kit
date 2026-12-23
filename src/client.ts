@@ -77,7 +77,8 @@ export interface IntentInput {
   amountIn: number;
   idempotencyKey: string;
 }
-export interface Intent { intentId: string; status: "built"; replayed: boolean }
+/** A new intention is always `built`. A replayed one carries its current status, which can be anything: never quote or sign it blindly. */
+export interface Intent { intentId: string; status: string; replayed: boolean }
 const exactIntentInputBinding = "audacefi.swap-intent-input.v1";
 export interface SingleQuote {
   kind: "single"; intentId: string; quoteId: string; mintMainnet: string; mintDevnet: string;
@@ -302,8 +303,10 @@ export class AudaceFiClient {
     const body = { seasonId: input.seasonId, category: input.category.replace("-", "_"), tokenInMint: input.tokenInMint, tokenOutMint: input.tokenOutMint, amountIn: input.amountIn, idempotencyKey: input.idempotencyKey, surface: "api", ...(requireExactBinding ? { inputBinding: exactIntentInputBinding } : {}) };
     return this.#post("/v1/swap-intents",body,raw=>{ const v=record(raw);
     if (requireExactBinding && v.inputBinding !== exactIntentInputBinding) throw new ClientError("INTENT_INPUT_BINDING_UNAVAILABLE", null, true);
-    if (v.status !== "built") throw new ClientError("INTENT_NOT_BUILT", null, true);
-    return { intentId: uuid(v.intentId), status: "built" as const, replayed: flag(v.replayed) }; },beforeSend);
+    const intent = { intentId: uuid(v.intentId), status: text(v.status), replayed: flag(v.replayed) };
+    // A key that already went further must reach the journal as a replay. Refusing it here would hide an earlier swap.
+    if (intent.status !== "built" && (requireExactBinding || !intent.replayed)) throw new ClientError("INTENT_NOT_BUILT", null, true);
+    return intent; },beforeSend);
   }
   async quote(intentId: string, amountInRaw: string,beforeSend?:RequestGuard): Promise<Quote> {
     return this.#post("/v1/swap-intents/"+uuid(intentId)+"/quote",{amountInRaw:rawAmount(amountInRaw)},raw=>{const q=parseQuote(raw);

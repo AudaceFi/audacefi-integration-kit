@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -113,7 +113,7 @@ test("a send that never arrived: unknown, proven lost by --check-lost, then a ne
   const before = s.h.calls.filter(call => call.method === "POST").length;
   const lost = await s.run(check);
   assert.equal(lost.code, 10);
-  assert.deepEqual([lost.report.code, lost.report.sent, lost.report.next], ["EXPIRED_AND_ABSENT", false, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+  assert.deepEqual([lost.report.code, lost.report.sent, lost.report.next], ["EXPIRED_AND_ABSENT", false, "CONFIRM_WITH_ANOTHER_RPC_PROVIDER_THEN_USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
   assert.equal(s.h.calls.filter(call => call.method === "POST").length, before, "the check writes nothing");
   assert.equal((await s.run()).code, 20, "the check leaves the old directory as it was");
   s.h.faults.dropSubmit = false; s.h.controls.finalMissing = false; s.h.setBlockHeight(500); s.h.controls.blockhashValid = true;
@@ -222,6 +222,57 @@ test("a key the server already knows from another directory is unknown", async t
   assert.deepEqual([(await s.run()).report.code, (await s.run()).code], ["KEY_KNOWN_FROM_ANOTHER_DIRECTORY", 20]);
 });
 
+// The server answers a known key with the current status of its first intention: "built" only if that one never went further.
+for (const status of ["built", "signed", "confirmed"]) {
+  test(`a key whose first swap is ${status} on the server never reads as refused in a second directory`, async t => {
+    const s = await setup(t), elsewhere = [...s.swap];
+    elsewhere[elsewhere.indexOf("--state-dir") + 1] = join(s.root, "state-2");
+    const known = { apiTransport: async (url, init) => {
+      const response = await s.h.transport(url, init);
+      if (new URL(url).pathname !== "/v1/swap-intents") return response;
+      return new Response(JSON.stringify({ ...await response.json(), status, replayed: true }), { headers: { "content-type": "application/json" } });
+    } };
+    const next = "SETTLE_THIS_KEY_IN_ITS_FIRST_DIRECTORY";
+    const first = await s.run(elsewhere, known);
+    assert.deepEqual([first.code, first.report.code, first.report.sent, first.report.blocked, first.report.next], [20, "REPLAYED_INTENT_RECONCILE", null, true, next]);
+    assert.ok(first.report.intentId);
+    const again = await s.run(elsewhere, known);
+    assert.deepEqual([again.code, again.report.code, again.report.next], [20, "KEY_KNOWN_FROM_ANOTHER_DIRECTORY", next]);
+    const check = await s.run(["--league", "crypto-bro", "--key", "decision-0001", "--state-dir", join(s.root, "state-2"), "--check-lost"], known);
+    assert.deepEqual([check.code, check.report.code, check.report.next], [20, "KEY_KNOWN_FROM_ANOTHER_DIRECTORY", next]);
+    assert.equal(s.posts("/quote") + s.posts("/signature") + s.posts("/submit-durable"), 0);
+  });
+}
+
+for (const status of [403, 409, 429, 503]) {
+  test(`a ${status} on the first write closes the directory, and following next leads to exactly one swap`, async t => {
+    const s = await setup(t);
+    Object.assign(s.h.faults, { rejectPath: "/v1/swap-intents", rejectStatus: status });
+    const refused = await s.run();
+    assert.deepEqual([refused.code, refused.report.code, refused.report.sent, refused.report.blocked, refused.report.next],
+      [10, "HTTP_" + status, false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    s.h.faults.rejectPath = "";
+    // A caller that ignored `next` is led back to the first key, whose answer names the way out again.
+    const other = await s.run(s.withArg("--key", "decision-0002"));
+    assert.deepEqual([other.code, other.report.code, other.report.next], [10, "UNRESOLVED_OPERATION_RECONCILE", "SETTLE_THE_EARLIER_KEY_FIRST"]);
+    const again = await s.run();
+    assert.deepEqual([again.code, again.report.code, again.report.blocked, again.report.next], [10, "ALREADY_REFUSED", true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    const argv = s.withArg("--key", "decision-0002");
+    argv[argv.indexOf("--state-dir") + 1] = join(s.root, "state-2");
+    assert.equal((await s.run(argv)).code, 0);
+    assert.equal(s.posts("/submit-durable"), 1);
+  });
+}
+
+test("an unreadable policy is unknown, never a fresh directory", async t => {
+  const s = await setup(t);
+  await s.run();
+  await writeFile(join(s.stateDir, "journal", "policy.json"), "{");
+  const { code, report } = await s.run(s.withArg("--key", "decision-0002"));
+  assert.deepEqual([code, report.code, report.sent], [20, "JOURNAL_UNREADABLE", null]);
+  assert.equal(s.posts("/v1/swap-intents"), 1);
+});
+
 test("the example signer reads both key formats and exposes nothing else", async t => {
   const s = await setup(t), secret = secretOf(s.h), path = join(s.root, "base58.txt");
   await writeFile(path, encode58(secret) + "\n");
@@ -243,6 +294,20 @@ test("the example signer refuses a key file that others can read", async t => {
   else await chmod(s.wallet, 0o640);
   const { code, report } = await s.run();
   assert.deepEqual([code, report.code], [10, "WALLET_FILE_SHARED"]);
+});
+
+test("the example signer refuses a key file reached through a link", async t => {
+  const s = await setup(t), soft = join(s.root, "soft.json"), hard = join(s.root, "hard.json");
+  const linked = await symlink(s.wallet, soft).then(() => true, error => { if (windows && error.code === "EPERM") return false; throw error; });
+  if (linked) await assert.rejects(openFileWallet(soft), windows ? /WALLET_FILE_UNSAFE/ : /WALLET_FILE_UNREADABLE/);
+  await link(s.wallet, hard);
+  for (const path of [hard, s.wallet]) await assert.rejects(openFileWallet(path), /WALLET_FILE_UNSAFE/);
+});
+
+test("the example signer refuses a private file that belongs to someone else", { skip: windows && "POSIX ownership" }, async t => {
+  const s = await setup(t), me = process.geteuid();
+  t.mock.method(process, "geteuid", () => me + 1);
+  await assert.rejects(openFileWallet(s.wallet), /WALLET_FILE_SHARED/);
 });
 
 test("a Windows access list passes only with this account, SYSTEM and Administrators", () => {
@@ -268,4 +333,16 @@ test("the launcher itself never exits 0 without a confirmed swap", () => {
   const child = spawnSync(process.execPath, [script, "--league", "nowhere"], { encoding: "utf8" });
   assert.equal(child.status, 10);
   assert.equal(JSON.parse(child.stdout).code, "INVALID_LEAGUE");
+});
+
+test("the launcher falls back to unknown when the command gives no answer", async t => {
+  const root = await mkdtemp(join(tmpdir(), "audacefi-launcher-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [name, body, expected] of [["answer", "return 0;", 0], ["nothing", "", 20], ["exit", "process.exit();", 20]]) {
+    const directory = join(root, name);
+    await mkdir(directory);
+    await copyFile(new URL("../examples/direct-swap.mjs", import.meta.url), join(directory, "direct-swap.mjs"));
+    await writeFile(join(directory, "direct-swap-command.mjs"), `export async function main() { ${body} }`);
+    assert.equal(spawnSync(process.execPath, [join(directory, "direct-swap.mjs")]).status, expected, name);
+  }
 });
