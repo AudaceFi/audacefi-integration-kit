@@ -5,8 +5,8 @@ import { createReferenceAdapters, type WalletPort } from "./reference.ts";
 import type { OperatorPorts } from "./operation.ts";
 import type { RpcPort } from "./rpc.ts";
 
-/** The only place that names the API address. Null until AudaceFi confirms that the published address answers. */
-export const DEVNET_API_ORIGIN: string | null = null;
+/** The only place in the code that names the API address. It has answered since 2026-12-23. Null would mean "not published". */
+export const DEVNET_API_ORIGIN: string | null = "https://api-sandbox.audacefi.app";
 
 /** Public facts about one devnet deployment, pinned by a kit release and never read from an API answer. */
 export interface DevnetRelease extends Omit<BenchProfile, "apiOrigin" | "apiBasePath" | "mappings" | "singleSwapFeeBps"> {

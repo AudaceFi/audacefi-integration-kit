@@ -4,7 +4,7 @@ This page takes a trading bot or an AI agent from nothing to one confirmed swap 
 
 Everything here runs on Solana devnet with test tokens that have no value. AudaceFi charges 10 basis points when one side is USDC and 20 for a token-to-token swap.
 
-> **The API address is not published yet.** Until it is, every new swap stops with `API_ADDRESS_NOT_PUBLISHED` and sends nothing. The address will arrive in a kit release, in one constant: `DEVNET_API_ORIGIN` in [`src/devnet-profile.ts`](../src/devnet-profile.ts). You never type it.
+The kit already knows the API address, `https://api-sandbox.audacefi.app`: you never type it. It lives in one constant, `DEVNET_API_ORIGIN` in [`src/devnet-profile.ts`](../src/devnet-profile.ts).
 
 ## 1. What you need
 
@@ -137,7 +137,7 @@ This is how to fix the cause. `next` says whether the directory still works, see
 
 | `code` | What to do |
 | --- | --- |
-| `API_ADDRESS_NOT_PUBLISHED` | Wait for the kit release that carries the address |
+| `API_ADDRESS_NOT_PUBLISHED` | This copy of the kit is older than the API address. Update it |
 | `HTTP_401`, `HTTP_403` | Check the API key and its two scopes |
 | `HTTP_409` | AudaceFi refused this swap. Check that the season is open and that your league can buy this token |
 | `HTTP_429` | Too many requests for your account. Slow down |

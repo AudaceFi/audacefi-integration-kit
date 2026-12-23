@@ -8,7 +8,7 @@ This is the devnet sandbox. The tokens are test tokens with no value.
 
 | | |
 |---|---|
-| Address | `DEVNET_API_ORIGIN` in [`src/devnet-profile.ts`](../src/devnet-profile.ts), empty until a kit release confirms it. Reads also work through `https://sandbox.audacefi.app/api` |
+| Address | `https://api-sandbox.audacefi.app`, the `DEVNET_API_ORIGIN` of [`src/devnet-profile.ts`](../src/devnet-profile.ts). Reads also work through `https://sandbox.audacefi.app/api` |
 | Key | `Authorization: Bearer afk_...`. The `read` scope is enough for this whole page |
 | Budget | 120 requests per minute for all the keys of one account together. Past it, `429` with the code `RATE_LIMITED_ACCOUNT`: slow down, then retry |
 | Errors | Flat JSON. Branch on `code`, never on `message`. A `5xx` may carry no `code`: treat the result as unknown and read again |
