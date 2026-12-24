@@ -43,7 +43,7 @@ test("the first page documents every stop the script names and every next step",
   // The first two never reach a caller as such, and the signer's own refusal is a defect, not something to act on.
   const internal = ["NO_WALLET", "HELP", "UNEXPECTED_TRANSACTION"];
   for (const code of [...named, "NOT_PROVEN_LOST", "THE_SERVER_HAS_IT", "KEY_KNOWN_FROM_ANOTHER_DIRECTORY", "NOT_FINAL_YET", "ALREADY_REFUSED", "ALREADY_SETTLED",
-    "REPLAYED_INTENT_RECONCILE", "UNRESOLVED_OPERATION_RECONCILE"]) if (!internal.includes(code)) assert.ok(stops.includes("`" + code + "`"), code);
+    "REPLAYED_INTENT_RECONCILE", "UNRESOLVED_OPERATION_RECONCILE", "STATE_DIR_UNUSABLE"]) if (!internal.includes(code)) assert.ok(stops.includes("`" + code + "`"), code);
   for (const step of Object.values(NEXT)) assert.ok(page.includes("| `" + step + "` |"), step);
 });
 
@@ -52,6 +52,7 @@ test("the first page never leads to one key in both leagues, and says what block
   assert.equal(keys.length, 2);
   for (const [, league, key] of keys) assert.ok(key.startsWith(league + "-"), key);
   assert.match(page, /unique in your whole account/);
+  assert.match(page, /Never run one key from two directories at the same time/);
   assert.match(page, /If `blocked` is `true`, follow `next`/);
 });
 

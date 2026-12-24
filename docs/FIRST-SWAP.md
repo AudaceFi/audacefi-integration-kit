@@ -48,7 +48,7 @@ The script refuses a file that others can read. Only the example signer, [`file-
 node examples/direct-swap.mjs --league crypto-bro --sell USDC --buy SOL --amount 25 --key crypto-bro-0001 --wallet /absolute/path/league-wallet.json --limit USDC=500 --limit SOL=5
 ```
 
-**Choose a new `--key` for each decision.** A key is unique in your whole account: the two leagues and all your directories share the same set. Start it with the league, then add a number or a date that you never use again. A key used in one league cannot be used in the other.
+**Choose a new `--key` for each decision.** A key is unique in your whole account: the two leagues and all your directories share the same set. Start it with the league, then add a number or a date that you never use again. A key used in one league cannot be used in the other. Never run one key from two directories at the same time.
 
 The script asks for the API key and the RPC address without showing them. To run it without questions, set `AUDACEFI_API_KEY` and `AUDACEFI_RPC_URL` in the environment of the process. It never accepts them as arguments.
 
@@ -57,7 +57,7 @@ The script asks for the API key and the RPC address without showing them. To run
 | `--league` | `degen` or `crypto-bro` |
 | `--sell`, `--buy` | `USDC`, `SOL`, or the mainnet mint of a token on the frozen list of your league. `SOL` is the test token, not the SOL that pays network fees |
 | `--amount` | What you sell, in units of that token |
-| `--key` | Your name for this decision, 8 to 128 letters, digits, `-` or `_`. **One decision, one key.** A key belongs to your whole account: never use it for another decision, in either league or in any directory |
+| `--key` | Your name for this decision, 8 to 128 letters, digits, `-` or `_`. **One decision, one key.** A key belongs to your whole account: never use it for another decision, in either league or in any directory. The same decision keeps its key, even in a new directory |
 | `--wallet` | The file from step 3 |
 | `--limit` | `TOKEN=AMOUNT`, the total you allow yourself to sell. Required on the first run, once per token you will ever sell from this directory |
 | `--max-swaps` | Total number of swaps in this directory, 100 by default |
@@ -73,8 +73,8 @@ Branch on the exit code. The JSON line on standard output gives the details.
 | Exit code | `outcome` | What happened | What to do |
 | --- | --- | --- | --- |
 | `0` | `confirmed` | The swap is finalized on chain | Continue |
-| `10` | `refused` | Nothing was sent | Read `code` and fix the cause. If `blocked` is `false`, use a new key in the same directory. **If `blocked` is `true`, follow `next`** |
-| `20` | `unknown` | The swap may have been sent | **Run the same command again, with the same key** |
+| `10` | `refused` | This command sent nothing | Read `code`, fix the cause, then **follow `next`**. It says whether to keep the key and the directory |
+| `20` | `unknown` | The swap may have been sent | **Run the same command again, with the same key**, unless `next` says otherwise |
 | `30` | `failed` | It was sent and failed on chain. No swap happened, the network fee is spent | Use a new key |
 | any other | | The process was stopped | Same as `20` |
 
@@ -82,16 +82,23 @@ Running the same command with the same key never makes a second swap, whatever t
 
 `blocked: true` means that this directory accepts no other swap for now. If `blocked` is `true`, follow `next`: a new key alone is refused again. This also happens without any swap: when AudaceFi refuses or misses the very first request, for example with `HTTP_403`, `HTTP_409`, `HTTP_429` or `HTTP_503`, nothing was sent, but the directory closes.
 
+**Never choose a new key yourself after a refusal.** The script only knows its own directory. If an earlier run of the same decision was lost with its directory, only the same key lets AudaceFi recognize it. A new key would swap a second time.
+
+This has one limit. If AudaceFi recorded your first request and only its answer was lost, the same key stays `unknown` and sends nothing, even though no swap happened. [Step 6](#a-key-that-was-already-used) says how to check it.
+
 | `next` | What to do |
 | --- | --- |
 | `DONE` | Nothing |
+| `FIX_THE_CAUSE_THEN_RUN_THE_SAME_KEY_AGAIN` | The command stopped before asking for the swap. Fix the cause named by `code`. **Same key**, same directory |
+| `USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY` | This key cannot run in this directory any more, and AudaceFi gave no usable answer for it. Fix the cause, add `--state-dir /absolute/new-directory`, **keep the same key** and give your limits again. Keep the old directory as it is |
+| `RUN_THE_FIRST_COMMAND_OF_THIS_KEY` | This key names a swap with other values in this directory. For that swap, run its command again, unchanged. For another decision, use another key |
 | `FIX_THE_CAUSE_THEN_USE_A_NEW_KEY` | Fix the cause named by `code`. Same directory, new key |
 | `USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` | This directory is closed for good, even once the cause is fixed. Fix the cause, add `--state-dir /absolute/new-directory`, use a new key and give your limits again. Keep the old directory as it is |
 | `NO_SWAP_HAPPENED_USE_A_NEW_KEY` | Same directory, new key |
 | `RUN_THE_SAME_COMMAND_AGAIN` | Same directory, same key. If it does not settle, read step 6 |
 | `SETTLE_THE_EARLIER_KEY_FIRST` | Another key holds this directory. Run its command again and follow the `next` it prints |
 | `SETTLE_THIS_KEY_IN_ITS_FIRST_DIRECTORY` | This key was already used in your account. Read [the last part of step 6](#a-key-that-was-already-used) |
-| `CONFIRM_WITH_ANOTHER_RPC_PROVIDER_THEN_USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` | The answer of a first `--check-lost`. Read step 6 |
+| `CONFIRM_WITH_ANOTHER_RPC_PROVIDER_THEN_USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` | The answer of `--check-lost` until a second provider agrees. Read step 6 |
 
 ```python
 import json, subprocess
@@ -110,13 +117,13 @@ After the first run the limits are fixed, so later calls can leave `--limit` out
 First run the same command again: most lost answers settle there. If the answer is still `unknown` after a few minutes, the send itself may have been lost. The directory then stays closed, because a second swap could double the first one.
 
 1. **Wait for the transaction to expire.** A Solana transaction can only land for a minute or two.
-2. **Check on chain that it did not land.** This command only reads:
+2. **Check on chain that it did not land.** This command sends nothing. It only notes in the directory which RPC provider answered:
 
    ```sh
    node examples/direct-swap.mjs --league crypto-bro --key crypto-bro-0001 --check-lost
    ```
 
-   `EXPIRED_AND_ABSENT` with exit code `10` means that the exact transaction has expired at finalized level, that its signature is absent, and that AudaceFi has no record of it. Run it a second time with an RPC address from **another provider**: one provider can miss a signature. `NOT_PROVEN_LOST` means that it can still land, or that it did: run the swap command again, and check again later. `THE_SERVER_HAS_IT` has its own part below.
+   `EXPIRED_AND_ABSENT` with exit code `10` means that the exact transaction has expired at finalized level, that its signature is absent, and that AudaceFi has no record of it. Run it a second time with an RPC address from **another provider**: one provider can miss a signature. `next` changes to `USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` once two providers agree. `NOT_PROVEN_LOST` means that it can still land, or that it did: run the swap command again, and check again later. `THE_SERVER_HAS_IT` has its own part below.
 3. **Start again in a new directory, with a new key.** Add `--state-dir /absolute/new-directory` to your next commands, and give your limits again. Never edit, move or delete the old directory: it is your record of what happened. The amounts already sold there are not counted in the new one, so choose your new limits accordingly.
 
 If you passed `--state-dir` for the original swap, pass the same one to `--check-lost`.
@@ -136,6 +143,7 @@ If you passed `--state-dir` for the original swap, pass the same one to `--check
 
 - **It was another decision**, for example the same key in the other league: this one was not sent. Use a new directory and a new key.
 - **It was this decision:** go back to the first directory and run the same command there. Its answer is the right one.
+- **AudaceFi recorded your first request, but its answer was lost**, and you kept the key in a new directory as `next` asked: nothing was sent, and the script stays careful. Check it like a directory that is gone.
 - **The first directory is gone:** wait until ten minutes after its last run, then read `GET /v1/swap-intents/<intentId>/submission`, with the `intentId` of the answer ([reads](READ-API.md)). `"submission": null` means that AudaceFi never recorded a send: nothing was swapped, use a new directory and a new key. Otherwise, look up its `txid` as in the four steps above.
 
 ## 7. Common stops
@@ -144,7 +152,7 @@ This is how to fix the cause. `next` says whether the directory still works, see
 
 | `code` | What to do |
 | --- | --- |
-| `INVALID_ARGUMENTS`, `INVALID_LEAGUE`, `INVALID_TOKEN`, `INVALID_AMOUNT`, `INVALID_NUMBER`, `INVALID_OPERATION_KEY`, `AMOUNT_TOO_PRECISE`, `SAME_TOKEN`, `DUPLICATE_LIMIT`, `WALLET_REQUIRED` | Correct the command. The same key is still free |
+| `INVALID_ARGUMENTS`, `INVALID_LEAGUE`, `INVALID_TOKEN`, `INVALID_AMOUNT`, `INVALID_NUMBER`, `INVALID_OPERATION_KEY`, `AMOUNT_TOO_PRECISE`, `SAME_TOKEN`, `DUPLICATE_LIMIT`, `WALLET_REQUIRED` | Correct the command and keep the key |
 | `SECRET_REQUIRED`, `INTERRUPTED` | Give the API key and the RPC address, in the environment or at the prompt |
 | `API_ADDRESS_NOT_PUBLISHED` | This copy of the kit is older than the API address. Update it |
 | `HTTP_401`, `HTTP_403` | Check the API key and its two scopes |
@@ -168,10 +176,11 @@ This is how to fix the cause. `next` says whether the directory still works, see
 | `NOT_FINAL_YET`, `NOT_PROVEN_LOST` | Too early to tell. Run the swap command again |
 | `EXPIRED_AND_ABSENT`, `THE_SERVER_HAS_IT` | Read [step 6](#6-when-the-answer-stays-unknown) |
 | `REPLAYED_INTENT_RECONCILE`, `KEY_KNOWN_FROM_ANOTHER_DIRECTORY` | This key was already used in your account. Read [the last part of step 6](#a-key-that-was-already-used) |
-| `KEY_USED_FOR_ANOTHER_SWAP` | This key already names another swap in this directory. Use a new key |
+| `KEY_USED_FOR_ANOTHER_SWAP` | This key already names a swap with other values in this directory. Run its first command, unchanged |
 | `UNKNOWN_KEY_IN_THIS_DIRECTORY` | `--check-lost` found no such key here. Pass the `--state-dir` of the original swap |
 | `JOURNAL_UNREADABLE` | A file of this directory is damaged. Do not repair or delete it: read [RECOVERY](RECOVERY.md) |
-| `COMMAND_ALREADY_RUNNING` | Another command uses this directory, or the directory is not writable. Run this one again after it |
+| `COMMAND_ALREADY_RUNNING` | Another command uses this directory. Run this one again after it |
+| `STATE_DIR_UNUSABLE` | The directory cannot be created or written. Fix its rights or the disk, never by switching to another directory while a swap in it is unknown |
 | `..._LOCK_HELD` | A command was killed while it wrote. Make sure that none is running, then read [RECOVERY](RECOVERY.md) |
 
 ## Next

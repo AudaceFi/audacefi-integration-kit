@@ -109,6 +109,13 @@ test("an operation with a journaled signature cannot be abandoned",async t=>{
 test("a pre-send guard refusal or a timeout before transmission is not ambiguous",async()=>{
   let sent=0;const c=new AudaceFiClient({origin:"https://example.invalid",timeoutMs:20,writes:"explicitly-authorized",credential:()=>"synthetic-secret",transport:async()=>{sent++;return new Response("{}",{headers:{"content-type":"application/json"}});}});
   const input={seasonId:syntheticId(1),category:"degen" as const,tokenInMint:asset(1),tokenOutMint:asset(2),amountIn:1,idempotencyKey:"synthetic-key-1"};
+  // Only a replay may carry another status, and never when the caller asked for the exact retained input.
+  const answers=(status:string,replayed:boolean)=>new AudaceFiClient({origin:"https://audacefi.synthetic.invalid",credential:()=>"synthetic-access-token",writes:"explicitly-authorized",
+    transport:async()=>new Response(JSON.stringify({intentId:syntheticId(2),status,replayed,inputBinding:"audacefi.swap-intent-input.v1"}),{headers:{"content-type":"application/json"}})});
+  const notBuilt=(e:unknown)=>e instanceof ClientError&&e.code==="INVALID_WRITE_RESPONSE"&&e.ambiguous;
+  assert.deepEqual(await answers("signed",true).createIntent(input),{intentId:syntheticId(2),status:"signed",replayed:true});
+  await assert.rejects(answers("signed",true).createIntent(input,undefined,true),notBuilt);
+  await assert.rejects(answers("signed",false).createIntent(input),notBuilt);
   await assert.rejects(c.createIntent(input,()=>{throw new Error("synthetic guard refusal");}),e=>e instanceof ClientError&&e.code==="GUARD_REFUSED_BEFORE_SEND"&&!e.ambiguous);
   await assert.rejects(c.createIntent(input,async()=>{await new Promise(r=>setTimeout(r,60));}),e=>e instanceof ClientError&&e.code==="REQUEST_TIMEOUT"&&!e.ambiguous);
   await new Promise(r=>setTimeout(r,80));assert.equal(sent,0);

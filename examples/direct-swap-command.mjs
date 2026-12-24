@@ -1,6 +1,6 @@
 // The logic behind examples/direct-swap.mjs, one devnet league swap per command. The guide is docs/FIRST-SWAP.md.
 // stdout carries one JSON line. The exit code says what happened, see `EXIT`.
-import { mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -23,7 +23,7 @@ The API key and the RPC address come from AUDACEFI_API_KEY and AUDACEFI_RPC_URL,
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", SOL = "So11111111111111111111111111111111111111112";
 
 /** A named stop. It never repeats an argument, a key or an address. */
-class Stop extends Error { constructor(code, outcome = "refused") { super(code); this.code = code; this.outcome = outcome; } }
+class Stop extends Error { constructor(code, outcome = "refused", next) { super(code); this.code = code; this.outcome = outcome; this.next = next; } }
 const named = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{2,63}$/.test(value);
 const codeOf = error => named(error?.code) ? error.code : named(error?.message) ? error.message : "UNEXPECTED_ERROR";
 
@@ -80,9 +80,17 @@ export function readHidden(label, stdin, stderr) {
 /** One command at a time per directory. The system releases this lock even after a crash. */
 async function lockDirectory(directory) {
   const { DatabaseSync } = await import("node:sqlite");
-  const database = new DatabaseSync(join(directory, "command.lock"));
-  try { database.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE"); }
-  catch { database.close(); throw new Stop("COMMAND_ALREADY_RUNNING", "unknown"); }
+  let database;
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    database = new DatabaseSync(join(directory, "command.lock"));
+    database.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+  } catch (error) {
+    database?.close();
+    // 5 is SQLITE_BUSY. Anything else is a directory that cannot be written: an earlier swap in it stays unknown.
+    if (error?.errcode === 5) throw new Stop("COMMAND_ALREADY_RUNNING", "unknown");
+    throw new Stop("STATE_DIR_UNUSABLE", "unknown", NEXT.retry);
+  }
   return () => database.close();
 }
 
@@ -97,12 +105,19 @@ function standing(events) {
   if (events.some(e => e.replayed)) return { outcome: "unknown", settled: false };
   return { outcome: "refused", settled: false };
 }
-/** Every value of `next`. The first four follow the outcome, the others name an exception to it. */
+/**
+ * Every value of `next`. The first four follow the outcome, the others name an exception to it.
+ * One rule holds them together: until this journal holds an answer of the server for a key, the key stays. The same decision may
+ * already have run from a directory that is now lost, and only the server, asked with that same key, can say so.
+ */
 export const NEXT = Object.freeze({
   confirmed: "DONE",
   failed: "NO_SWAP_HAPPENED_USE_A_NEW_KEY",
   unknown: "RUN_THE_SAME_COMMAND_AGAIN",
   refused: "FIX_THE_CAUSE_THEN_USE_A_NEW_KEY",
+  retry: "FIX_THE_CAUSE_THEN_RUN_THE_SAME_KEY_AGAIN",
+  moved: "USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY",
+  original: "RUN_THE_FIRST_COMMAND_OF_THIS_KEY",
   closed: "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY",
   earlier: "SETTLE_THE_EARLIER_KEY_FIRST",
   elsewhere: "SETTLE_THIS_KEY_IN_ITS_FIRST_DIRECTORY",
@@ -122,6 +137,8 @@ export async function main(argv, deps = {}) {
       intentId: events.find(e => e.intentId)?.intentId ?? null, txid: outcome === "refused" ? null : signed?.playerSignature ?? null });
     // This directory never signed anything for a replayed key, so running the command again here can never settle it.
     if (outcome === "unknown" && !signed) report.next = NEXT.elsewhere;
+    // The first request was refused or its answer was lost: this key burned its place here, but not at AudaceFi.
+    if (outcome === "refused" && !events.some(e => e.stage === "INTENT")) report.next = NEXT.moved;
   };
   try {
     o = readOptions(argv);
@@ -129,7 +146,6 @@ export async function main(argv, deps = {}) {
     const kit = deps.kit ?? await import("../dist/index.js");
     const stateDir = resolve(o.stateDir ?? join(deps.home ?? homedir(), ".audacefi", "direct-swap", o.league)), directory = join(stateDir, "journal");
     Object.assign(report, { operationKey: o.key, league: o.league, stateDir });
-    await mkdir(stateDir, { recursive: true, mode: 0o700 });
     release = await lockDirectory(stateDir);
 
     // The journal comes first: a key that already ran is answered from it, before any credential or network.
@@ -151,7 +167,7 @@ export async function main(argv, deps = {}) {
       const client = new kit.AudaceFiClient({ origin: pins.apiOrigin, credential: () => apiKey, writes: "explicitly-authorized",
         ...(deps.apiTransport ? { transport: deps.apiTransport } : {}) });
       const rpc = new kit.SolanaRpcReader({ endpoint, ...(deps.rpcTransport ? { transport: deps.rpcTransport } : {}) });
-      return { client, ...await kit.openDevnetBench({ client, rpc, wallet, tokens, clock, release: pins }) };
+      return { client, provider: new URL(endpoint).hostname.split(".").slice(-2).join("."), ...await kit.openDevnetBench({ client, rpc, wallet, tokens, clock, release: pins }) };
     };
     const noWallet = { publicKey: () => { throw new Error("NO_WALLET"); }, signTransaction: async () => { throw new Error("NO_WALLET"); } };
     const finish = async (client, adapters, code) => {
@@ -165,25 +181,32 @@ export async function main(argv, deps = {}) {
         await sleep(3000);
       }
     };
+    /** Notes which provider found this swap lost. True once another one did too. If the note fails, the first check is asked again. */
+    const secondOpinion = async provider => {
+      const file = join(stateDir, "lost-checks.log"), notes = (await readFile(file, "utf8").catch(() => "")).split("\n").map(line => line.split(" "));
+      const seen = notes.filter(([key]) => key === o.key).map(([, name]) => name);
+      if (!seen.includes(provider)) await appendFile(file, `${o.key} ${provider}\n`, { mode: 0o600 }).catch(() => {});
+      return seen.some(name => name !== provider);
+    };
     const abandon = async code => {
       try { await kit.abandonOperation(journal, o.key); } catch { /* Signed, or the server's answer was lost: the directory stays blocked. */ }
       settle(await events(), code);
     };
 
     if (o.checkLost) {
-      if (!entry) throw new Stop("UNKNOWN_KEY_IN_THIS_DIRECTORY", "unknown");
+      if (!entry) throw new Stop("UNKNOWN_KEY_IN_THIS_DIRECTORY", "unknown", NEXT.retry);
       settle(entry.events, "ALREADY_SETTLED");
       const signed = entry.events.find(e => e.stage === "SIGNED");
       if (report.blocked && !signed && report.outcome === "refused") report.code = "NEVER_SIGNED";
       else if (report.blocked && !signed) report.code = "KEY_KNOWN_FROM_ANOTHER_DIRECTORY";
       else if (report.blocked) {
         const { operation, signed: saved } = await journal.readRecovery(o.key);
-        const { client, adapters } = await connect([operation.tokenInMint, operation.tokenOutMint], noWallet);
+        const { client, adapters, provider } = await connect([operation.tokenInMint, operation.tokenOutMint], noWallet);
         const remote = await client.readSubmissionStatus(signed.intentId);
         const proof = remote.submission || remote.resultStatus ? null : await adapters.verifyUnsentExpiry(
           { txid: signed.playerSignature, playerPublicKey: signed.playerPublicKey, messageHash: signed.messageHash, transactionHash: signed.transactionHash },
           { genesisHash: signed.genesisHash, origin: client.origin }, { transaction: saved.transaction, lastValidBlockHeight: saved.build.lastValidBlockHeight });
-        if (proof?.status === "expired") Object.assign(report, { outcome: "refused", sent: false, code: "EXPIRED_AND_ABSENT", next: NEXT.expired });
+        if (proof?.status === "expired") Object.assign(report, { outcome: "refused", sent: false, code: "EXPIRED_AND_ABSENT", next: await secondOpinion(provider) ? NEXT.closed : NEXT.expired });
         // With a server record, a co-signed copy exists. Its absence would then rest on one RPC provider alone, so this stays unknown.
         else report.code = proof ? "NOT_PROVEN_LOST" : "THE_SERVER_HAS_IT";
       }
@@ -192,7 +215,10 @@ export async function main(argv, deps = {}) {
       entered = true;
       const saved = (await journal.readRecovery(o.key)).operation;
       if (saved.category !== o.league || saved.tokenInMint !== o.sell || saved.tokenOutMint !== o.buy || saved.amountInRaw !== toRaw(o.amount, saved.inputDecimals)) {
-        entered = false; throw new Stop("KEY_USED_FOR_ANOTHER_SWAP");
+        entered = false;
+        // The key may have swapped already, with other values: that is not a refusal of the decision it names.
+        const { outcome, settled } = standing(entry.events);
+        throw Object.assign(new Stop("KEY_USED_FOR_ANOTHER_SWAP", outcome === "refused" ? "refused" : "unknown", NEXT.original), { blocked: !settled });
       }
       const now = standing(entry.events);
       if (now.settled) settle(entry.events, { confirmed: "CONFIRMED", failed: "FAILED_ON_CHAIN", refused: "ALREADY_REFUSED" }[now.outcome]);
@@ -233,6 +259,8 @@ export async function main(argv, deps = {}) {
         if (await journal.read(o.key).then(() => false, missing => missing?.code === "ENOENT")) {
           entered = false;
           report.blocked = codeOf(error) === "UNRESOLVED_OPERATION_RECONCILE";
+          // The limits of a directory never change, so this swap can only fit in another one.
+          if (codeOf(error) === "DURABLE_BUDGET_EXHAUSTED") report.next = NEXT.moved;
         }
         throw error;
       }
@@ -245,12 +273,14 @@ export async function main(argv, deps = {}) {
     }
   } catch (error) {
     report.code = codeOf(error);
-    if (error instanceof Stop && error.outcome === "unknown") Object.assign(report, { outcome: "unknown", sent: null, blocked: true });
+    if (error instanceof Stop && error.next) report.next = error.next;
+    if (error instanceof Stop && error.outcome === "unknown") Object.assign(report, { outcome: "unknown", sent: null, blocked: error.blocked ?? true });
     // The operation may have started and its journal could not be read: never call that refused.
     else if (entered && report.outcome === "refused") Object.assign(report, { outcome: "unknown", sent: null, blocked: true });
   } finally { release?.(); }
-  report.next ??= report.outcome === "refused" && report.blocked ?
-    (report.operationKey && report.intentId === undefined ? NEXT.earlier : NEXT.closed) : NEXT[report.outcome];
+  // Without `intentId` in the report, this run stopped before its key entered the journal.
+  report.next ??= report.outcome !== "refused" ? NEXT[report.outcome] :
+    report.intentId === undefined ? (report.blocked ? NEXT.earlier : NEXT.retry) : report.blocked ? NEXT.closed : NEXT.refused;
   stdout.write(JSON.stringify(report) + "\n");
   return EXIT[report.outcome];
 }

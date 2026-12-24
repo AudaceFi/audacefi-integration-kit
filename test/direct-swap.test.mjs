@@ -17,6 +17,19 @@ const guide = await readFile(new URL("../docs/FIRST-SWAP.md", import.meta.url), 
 /** What the command answers when a new key alone is not enough must be explained in the guide. */
 const inGuide = (...names) => { for (const name of names) assert.ok(guide.includes("`" + name + "`"), name + " is missing from the guide"); };
 
+/** Keys belong to the account: AudaceFi answers a known one with its first intention and its current status, whatever the directory. */
+function accountOf(s) {
+  const known = new Map();
+  return async (url, init) => {
+    const response = await s.h.transport(url, init);
+    if (new URL(url).pathname !== "/v1/swap-intents") return response;
+    const { idempotencyKey } = JSON.parse(init.body), fresh = await response.json(), replayed = known.has(idempotencyKey);
+    if (!replayed) known.set(idempotencyKey, fresh.intentId);
+    return new Response(JSON.stringify({ intentId: known.get(idempotencyKey), status: replayed && s.posts("/submit-durable") ? "confirmed" : "built", replayed }),
+      { headers: { "content-type": "application/json" } });
+  };
+}
+
 /** The guide's own command on Windows, mode 600 elsewhere. */
 async function restrict(path) {
   if (windows) execFileSync("icacls", [path, "/inheritance:r", "/grant:r", process.env.USERNAME + ":F"], { stdio: "ignore" });
@@ -35,6 +48,9 @@ async function setup(t, kind = "buy", actor = "trading_bot", league = "crypto-br
   // The script reaches the RPC through an address that carries its key in the query.
   const rpcTransport = async (url, init) => {
     assert.equal(url, "https://solana.synthetic.invalid/?api-key=" + RPC_KEY);
+    return rpc(url, init);
+  };
+  const rpc = async (_url, init) => {
     const body = JSON.parse(init.body), result = await h.rawRpc(body.method, body.params);
     return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { headers: { "content-type": "application/json" } });
   };
@@ -56,7 +72,7 @@ async function setup(t, kind = "buy", actor = "trading_bot", league = "crypto-br
   const withArg = (name, value) => { const copy = [...swap]; copy[copy.indexOf(name) + 1] = value; return copy; };
   /** The guide's way out of a closed directory: another one, and another key. */
   const elsewhere = key => { const copy = withArg("--key", key); copy[copy.indexOf("--state-dir") + 1] = join(root, "state-2"); return copy; };
-  return { h, root, wallet, stateDir, swap, run, posts, withArg, elsewhere };
+  return { h, root, wallet, stateDir, swap, run, posts, withArg, elsewhere, rpc, rpcTransport };
 }
 
 for (const actor of ["trading_bot", "ai_agent"]) for (const league of ["degen", "crypto-bro"]) {
@@ -120,6 +136,10 @@ test("a send that never arrived: unknown, proven lost by --check-lost, then a ne
   assert.equal(lost.code, 10);
   assert.deepEqual([lost.report.code, lost.report.sent, lost.report.next], ["EXPIRED_AND_ABSENT", false, "CONFIRM_WITH_ANOTHER_RPC_PROVIDER_THEN_USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
   assert.equal(s.h.calls.filter(call => call.method === "POST").length, before, "the check writes nothing");
+  assert.equal((await s.run(check)).report.next, lost.report.next, "the same provider twice confirms nothing");
+  const second = await s.run(check, { env: { AUDACEFI_API_KEY: API_KEY, AUDACEFI_RPC_URL: "https://node.another.invalid/" }, rpcTransport: s.rpc });
+  assert.deepEqual([second.code, second.report.code, second.report.next], [10, "EXPIRED_AND_ABSENT", "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+  assert.ok(!(await readFile(join(s.stateDir, "lost-checks.log"), "utf8")).includes(RPC_KEY));
   assert.equal((await s.run()).code, 20, "the check leaves the old directory as it was");
   s.h.faults.dropSubmit = false; s.h.controls.finalMissing = false; s.h.setBlockHeight(500); s.h.controls.blockhashValid = true;
   s.h.quoteWire.intentId = s.h.quote.intentId = syntheticId(12);
@@ -152,13 +172,13 @@ for (const status of [403, 409, 429, 503]) {
     const s = await setup(t), brief = ({ code, report }) => [code, report.code, report.sent, report.blocked, report.next];
     const first = await s.run(s.swap, { apiTransport: async (url, init) => new URL(url).pathname === "/v1/swap-intents" ?
       new Response("{}", { status, headers: { "content-type": "application/json" } }) : s.h.transport(url, init) });
-    assert.deepEqual(brief(first), [10, "HTTP_" + status, false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    assert.deepEqual(brief(first), [10, "HTTP_" + status, false, true, "USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY"]);
     // The cause is gone, and this directory still refuses: a new key, then the earlier one.
     const newKey = await s.run(s.withArg("--key", "decision-0002")), earlier = await s.run();
     assert.deepEqual(brief(newKey), [10, "UNRESOLVED_OPERATION_RECONCILE", false, true, "SETTLE_THE_EARLIER_KEY_FIRST"]);
-    assert.deepEqual(brief(earlier), [10, "ALREADY_REFUSED", false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    assert.deepEqual(brief(earlier), [10, "ALREADY_REFUSED", false, true, "USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY"]);
     assert.equal(s.posts("/submit-durable") + s.posts("/signature"), 0);
-    const next = await s.run(s.elsewhere("decision-0002"));
+    const next = await s.run(s.elsewhere("decision-0001"));
     assert.equal(next.code, 0, next.report.code);
     assert.equal(s.posts("/submit-durable"), 1);
     inGuide(first.report.code, first.report.next, newKey.report.code, newKey.report.next);
@@ -202,7 +222,7 @@ test("every stop before the first write is named and sends nothing", async t => 
     const undo = change?.();
     const { code, report } = await s.run(argv, extra);
     undo?.();
-    assert.deepEqual([code, report.code, report.sent], [10, expected, false], expected);
+    assert.deepEqual([code, report.code, report.sent, report.next], [10, expected, false, "FIX_THE_CAUSE_THEN_RUN_THE_SAME_KEY_AGAIN"], expected);
   }
   assert.equal(h.calls.filter(call => call.method === "POST").length, 0);
   assert.equal((await s.run()).code, 0, "none of these stops used the key");
@@ -211,14 +231,17 @@ test("every stop before the first write is named and sends nothing", async t => 
 test("a key names one decision, and limits are fixed on the first run", async t => {
   const s = await setup(t);
   assert.equal((await s.run()).code, 0);
-  assert.equal((await s.run(s.withArg("--amount", "2"))).report.code, "KEY_USED_FOR_ANOTHER_SWAP");
+  // This key did swap: a mistyped amount must never read as "nothing was sent, use a new key".
+  const typo = await s.run(s.withArg("--amount", "2"));
+  assert.deepEqual([typo.code, typo.report.code, typo.report.sent, typo.report.blocked, typo.report.next], [20, "KEY_USED_FOR_ANOTHER_SWAP", null, false, "RUN_THE_FIRST_COMMAND_OF_THIS_KEY"]);
   assert.equal((await s.run(s.withArg("--league", "degen"))).report.code, "KEY_USED_FOR_ANOTHER_SWAP");
   const raised = s.withArg("--key", "decision-0002");
   raised[raised.indexOf("--limit") + 1] = s.h.operation.tokenInMint + "=500";
   assert.equal((await s.run(raised)).report.code, "LIMITS_ALREADY_SET");
   const tooMuch = s.withArg("--key", "decision-0003");
   tooMuch[tooMuch.indexOf("--amount") + 1] = "4.5";
-  assert.equal((await s.run(tooMuch)).report.code, "DURABLE_BUDGET_EXHAUSTED");
+  const over = (await s.run(tooMuch)).report;
+  assert.deepEqual([over.code, over.blocked, over.next], ["DURABLE_BUDGET_EXHAUSTED", false, "USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY"]);
   assert.equal(s.posts("/v1/swap-intents"), 1);
 });
 
@@ -273,6 +296,94 @@ for (const status of ["built", "signed", "confirmed"]) {
   });
 }
 
+/** A bot that reads nothing but `next`, starting in an empty directory. `fault` spoils its first command only. */
+async function follow(s, fault, apiTransport) {
+  const steps = [];
+  let key = 1, directory = 2;
+  for (let turn = 0; turn < 6; turn++) {
+    const argv = s.withArg("--key", "decision-000" + key), first = turn === 0;
+    argv[argv.indexOf("--state-dir") + 1] = join(s.root, "state-" + directory);
+    const answer = await s.run(first && fault.argv ? fault.argv(argv) : argv, { apiTransport, ...(first ? fault.deps?.(apiTransport) : {}) });
+    steps.push(answer.report.next);
+    if (["DONE", "SETTLE_THIS_KEY_IN_ITS_FIRST_DIRECTORY"].includes(answer.report.next)) return { answer, steps };
+    if (/NEW_KEY/.test(answer.report.next)) key++;
+    if (/NEW_STATE_DIR/.test(answer.report.next)) directory++;
+  }
+  return assert.fail("no way out: " + steps.join(", "));
+}
+const reply = (status, body = "{}") => new Response(body, { status, headers: { "content-type": "application/json" } });
+const spoil = (path, answer) => ({ deps: api => ({ apiTransport: async (url, init) => new URL(url).pathname === path ? answer() : api(url, init) }) });
+const faults = {
+  "503 on the creation": spoil("/v1/swap-intents", () => reply(503)),
+  "429 on the creation": spoil("/v1/swap-intents", () => reply(429)),
+  "a cut on the creation": spoil("/v1/swap-intents", () => { throw new Error("synthetic cut"); }),
+  "an unreadable creation": spoil("/v1/swap-intents", () => reply(200, "{")),
+  "503 on the account": spoil("/v1/me", () => reply(503)),
+  "503 on the bench": spoil("/v1/devnet/bench", () => reply(503)),
+  "429 from the RPC": { deps: () => ({ rpcTransport: async () => reply(429) }) },
+  "missing limits": { argv: argv => argv.slice(0, argv.indexOf("--limit")) },
+  "missing secrets": { deps: () => ({ env: {} }) },
+};
+for (const [name, fault] of Object.entries(faults)) {
+  test(`a lost directory, then ${name}: following next never repeats the swap, and a new key still swaps once`, async t => {
+    const used = await setup(t), usedApi = accountOf(used);
+    assert.equal((await used.run(used.swap, { apiTransport: usedApi })).code, 0);
+    const again = await follow(used, fault, usedApi);
+    assert.deepEqual([again.answer.code, again.answer.report.code], [20, "REPLAYED_INTENT_RECONCILE"], again.steps.join(", "));
+    assert.equal(used.posts("/submit-durable"), 1);
+    const fresh = await setup(t), once = await follow(fresh, fault, accountOf(fresh));
+    assert.equal(once.answer.code, 0, once.steps.join(", "));
+    assert.equal(fresh.posts("/submit-durable"), 1);
+  });
+}
+
+test("a creation that AudaceFi recorded but whose answer was lost: the same key says unknown and sends nothing", async t => {
+  const s = await setup(t), api = accountOf(s);
+  const lost = { deps: () => ({ apiTransport: async (url, init) => { const answer = await api(url, init); if (new URL(url).pathname === "/v1/swap-intents") throw new Error("synthetic cut"); return answer; } }) };
+  const { answer, steps } = await follow(s, lost, api);
+  assert.deepEqual([steps[0], answer.code, answer.report.code], ["USE_A_NEW_STATE_DIR_AND_KEEP_THE_SAME_KEY", 20, "REPLAYED_INTENT_RECONCILE"]);
+  assert.ok(answer.report.intentId, "the guide needs it to read the submission");
+  assert.equal(s.posts("/submit-durable"), 0);
+});
+
+test("a lost answer, then a mistyped option in the same directory: the key stays, and there is one swap", async t => {
+  const s = await setup(t);
+  s.h.faults.lostSubmit = true; s.h.controls.finalMissing = true;
+  assert.equal((await s.run([...s.swap, "--wait", "0"])).code, 20);
+  s.h.controls.finalMissing = false;
+  for (const argv of [[...s.swap, "--wait", "soon"], [...s.swap, "--nonsense"], s.withArg("--buy", "nonsense"), s.withArg("--amount", "1e3")]) {
+    const { code, report } = await s.run(argv);
+    assert.deepEqual([code, report.next], [10, "FIX_THE_CAUSE_THEN_RUN_THE_SAME_KEY_AGAIN"], report.code);
+  }
+  const typo = await s.run(s.withArg("--amount", "2"));
+  assert.deepEqual([typo.code, typo.report.next], [20, "RUN_THE_FIRST_COMMAND_OF_THIS_KEY"]);
+  assert.equal((await s.run()).code, 0);
+  assert.equal(s.posts("/submit-durable"), 1);
+});
+
+test("a state directory that cannot be opened or locked is unknown, not refused", async t => {
+  const s = await setup(t);
+  s.h.faults.lostSubmit = true; s.h.controls.finalMissing = true;
+  await s.run([...s.swap, "--wait", "0"]);
+  await rm(join(s.stateDir, "command.lock"));
+  await mkdir(join(s.stateDir, "command.lock"));
+  const file = s.withArg("--state-dir", s.wallet);
+  for (const argv of [s.swap, file]) {
+    const { code, report } = await s.run(argv);
+    assert.deepEqual([code, report.code, report.sent, report.next], [20, "STATE_DIR_UNUSABLE", null, "FIX_THE_CAUSE_THEN_RUN_THE_SAME_KEY_AGAIN"]);
+  }
+});
+
+test("a journal that becomes unreadable after the start is unknown, never refused", async t => {
+  const s = await setup(t), journal = join(s.stateDir, "journal");
+  const { code, report } = await s.run(s.swap, { apiTransport: async (url, init) => {
+    if (new URL(url).pathname.endsWith("/submit-durable")) await writeFile(join(journal, (await readdir(journal)).find(name => name.endsWith(".events"))), "{");
+    return s.h.transport(url, init);
+  } });
+  assert.deepEqual([code, report.outcome, report.sent, report.blocked], [20, "unknown", null, true]);
+  assert.equal(s.posts("/submit-durable"), 1);
+});
+
 test("an unreadable policy is unknown, never a fresh directory", async t => {
   const s = await setup(t);
   await s.run();
@@ -283,15 +394,7 @@ test("an unreadable policy is unknown, never a fresh directory", async t => {
 });
 
 test("one key in two directories: the second one never settles, the first one has the answer, and a new directory goes on", async t => {
-  const s = await setup(t), known = new Map();
-  // Keys belong to the account: AudaceFi answers a known one with its first intention, whatever the directory.
-  const apiTransport = async (url, init) => {
-    const response = await s.h.transport(url, init);
-    if (new URL(url).pathname !== "/v1/swap-intents") return response;
-    const { idempotencyKey } = JSON.parse(init.body), fresh = await response.json(), replayed = known.has(idempotencyKey);
-    if (!replayed) known.set(idempotencyKey, fresh.intentId);
-    return new Response(JSON.stringify({ ...fresh, intentId: known.get(idempotencyKey), replayed }), { headers: { "content-type": "application/json" } });
-  };
+  const s = await setup(t), apiTransport = accountOf(s);
   const first = await s.run(s.swap, { apiTransport });
   assert.equal(first.code, 0);
   const second = await s.run(s.elsewhere("decision-0001"), { apiTransport }), again = await s.run(s.elsewhere("decision-0001"), { apiTransport });
@@ -352,6 +455,7 @@ test("a Windows access list passes only with this account, SYSTEM and Administra
   // The built-in Administrator, the usual account of a rented Windows server, is written "LA" and never by its identifier.
   assert.ok(privateAccessList("D:PAI" + allow("LA"), "S-1-5-21-1-2-3-500"));
   assert.equal(privateAccessList("D:PAI" + allow("LA") + allow("LG"), "S-1-5-21-1-2-3-500"), false);
+  for (const other of [me, "S-1-5-21-1-2-3-1500", "S-1-5-500"]) assert.equal(privateAccessList("D:PAI" + allow(other) + allow("LA"), other), false, other);
   assert.ok(privateAccessList("D:AI" + allow("SY") + allow("BA") + allow(me) + "(D;;FA;;;WD)", me));
   for (const other of ["WD", "BU", "AU", "S-1-5-21-1-2-3-1002"]) assert.equal(privateAccessList("D:PAI" + allow(me) + allow(other), me), false, other);
   for (const sddl of ["", "D:PAI", "D:NO_ACCESS_CONTROL", "D:(XA;;FA;;;WD;(a==1))", "D:PAI(OA;;FA;;;" + me + ")"]) assert.equal(privateAccessList(sddl, me), false, sddl);
