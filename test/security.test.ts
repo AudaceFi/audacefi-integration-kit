@@ -217,6 +217,7 @@ test("capability inventory keeps networking in the explicit client, outside the 
     "./solana.ts",
     "./rpc.ts",
     "./bench.ts",
+    "./devnet-profile.ts",
     "./reference.ts",
     "./signals.ts",
     "./ranked-signal.ts",
@@ -290,7 +291,7 @@ test("OpenAPI and JSONSchema describe the same projection and every required fie
     assert.throws(() => parseReadState(state), name);
   }
   assert.deepEqual(Object.keys(spec.paths).sort(),[
-    "/v1/me", "/v1/me/state", "/v1/me/allowlist", "/v1/swap-intents", "/v1/swap-intents/{id}/quote",
+    "/v1/devnet/bench", "/v1/me", "/v1/me/state", "/v1/me/allowlist", "/v1/swap-intents", "/v1/swap-intents/{id}/quote",
     "/v1/swap-intents/{id}/signature", "/v1/swap-intents/{id}/submit-durable",
     "/v1/swap-intents/{id}/submission", "/v1/swap-intents/{id}/ranked-evidence", "/v1/swap-intents/{id}/result",
   ].sort());

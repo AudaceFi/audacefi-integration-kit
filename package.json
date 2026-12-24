@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": "^22.18.0 || ^24.0.0 || ^26.0.0"
   },
   "scripts": {
     "test": "node --import ./scripts/offline-guard.mjs --test test/*.test.ts test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "demo": "node --permission --allow-fs-read=. --import ./scripts/offline-guard.mjs dist/cli.js demo",
     "demo:bot": "node --permission --allow-fs-read=. --import ./scripts/offline-guard.mjs dist/cli.js replay --strategy baseline",
     "demo:agent": "node --permission --allow-fs-read=. --import ./scripts/offline-guard.mjs dist/cli.js replay --strategy model-fixture",
@@ -28,6 +29,14 @@
   },
   "license": "Apache-2.0",
   "description": "AudaceFi integration client and guarded operator flows for AI agents and trading bots; locally simulated qualification.",
+  "files": [
+    "dist",
+    "examples",
+    "docs",
+    "contract",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -1,5 +1,7 @@
 # Ranked spot validation from Python
 
+> **Experimental and frozen.** The official way to trade is [one command](FIRST-SWAP.md), or `runTradingBot` and `runAiAgent` from TypeScript. The ranked signal gateway stays in this repository without new work, and no approval is issued for it.
+
 This adapter runs a supervised `long` then `flat` on one spot pair in a dedicated Crypto Bro or Degen validation season on Solana devnet. Both legs use the same reviewed simulated USDC fee, either 10 or 20 basis points. The operator provides the validation deployment and wallet callback. The public [offline preview](SIGNAL-PILOT.md) runs with no account, credential, or wallet.
 
 ## Prepare a validation operator

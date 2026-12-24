@@ -14,10 +14,14 @@ export type { OperatorCall } from "./operators.ts";
 export { canonical, digest } from "./canonical.ts";
 export { createReferenceAdapters } from "./reference.ts";
 export type { WalletPort } from "./reference.ts";
+export { DEVNET_API_ORIGIN, DEVNET_RELEASE, openDevnetBench } from "./devnet-profile.ts";
+export type { DevnetBenchOptions, DevnetRelease } from "./devnet-profile.ts";
+export type { BenchSetup } from "./client.ts";
 export type { BenchProfile } from "./bench.ts";
 export { SolanaRpcReader, RpcError } from "./rpc.ts";
 export type { RpcPort, ReadMethod } from "./rpc.ts";
 export type { Allowlist, RequestGuard } from "./client.ts";
+// Experimental and frozen: the ranked signal gateway and its approvals. The official door is `runTradingBot` and `runAiAgent`.
 export { parseSpotSignal, prepareSpotSignalFromJournal } from "./signals.ts";
 export type { SpotSignal, SpotSignalPolicy, SpotSignalHoldings, SpotSignalPlan, SpotSignalLimits } from "./signals.ts";
 export { createOfficialRankedSignalGateway, createRankedSignalGateway, officialRankedApprovalBindings, SOLANA_DEVNET_GENESIS } from "./ranked-signal.ts";

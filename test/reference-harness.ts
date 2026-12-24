@@ -157,5 +157,5 @@ export function referenceHarness(
     },
   };
   const suite = createReferenceAdapters({ profile, client, rpc, wallet, clock: () => time });
-  return { ...old, client, rpc, rpcTransport, rawRpc, profile, suite, wallet, accounts, allowlist, quoteWire, controls, putToken, counts: () => ({ walletCalls, keyCalls, rpc: rpcCalls.length, api: old.calls.length }), rpcCalls, getNow: () => time, setNow: (n: number) => { time = n; } };
+  return { ...old, client, apiTransport, rpc, rpcTransport, rawRpc, profile, suite, wallet, accounts, allowlist, quoteWire, controls, putToken, counts: () => ({ walletCalls, keyCalls, rpc: rpcCalls.length, api: old.calls.length }), rpcCalls, setBlockHeight: (n: number) => { blockHeight = n; }, getNow: () => time, setNow: (n: number) => { time = n; } };
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Add [your first devnet swap](docs/FIRST-SWAP.md) and `examples/direct-swap.mjs`: one command per swap, JSON on standard output, distinct exit codes for confirmed, refused, unknown and failed on chain. The same command with the same key never makes a second swap. A key that AudaceFi already knows reads as unknown. Until AudaceFi has answered for a key, `next` keeps that key, so that following it never repeats a decision whose directory or answer was lost. An example signer reads a private local key file; the kit still never receives the key.
+- `runTradingBot` and `runAiAgent` are the official way to trade. The ranked signal gateway (`signal:live`, `signal:http` and the signed approvals) is experimental and frozen.
+- Ship the pins of the devnet bench with the kit. `openDevnetBench` compares them with the API and the chain before any write, and loads only the tokens you trade. The API address is `https://api-sandbox.audacefi.app`.
+- Keep the signed transaction in the documented wiring, and document how to continue after a lost send.
+- Accept RPC addresses that carry a provider key in the query. The key stays out of errors, journals and `origin`.
+- Add [reads for your bot or agent](docs/READ-API.md) and the ranking conditions to the league rules. Add `readAccount` and `readBench` to the client.
+- `AudaceFiClient.createIntent` returns a replayed intention with its current status, even when it is no longer `built`. It used to throw `INVALID_WRITE_RESPONSE`. `Intent.status` is now a `string`. If you call it directly, check `replayed` before you quote or sign. `runOperation`, `runTradingBot` and `runAiAgent` already stop there. A new intention that is not `built`, and an exact ranked replay, still throw.
+- Support Node 22.18+, 24 and 26. Installing from Git now builds an importable package. Continuous integration covers the three versions, plus Windows and macOS.
+- Guide bot and agent setup: league discovery in the Python preflight, clearer enrollment and funding steps, and validation of gateway receipts in Python.
+- Let the ranked gateway use the verified spot fee, 10 or 20 basis points, instead of a fixed 20, and bind it to run scopes and receipts.
+
 ## 1.2.5
 
 - Update the league guide for Season 4. The league wallet is valued as it is at the opening and closing snapshots. The USDC-only requirement, snapshot dust limits, and 0.1 native SOL ceiling have been removed. Open positions are allowed at both snapshots, and converting to USDC before a snapshot remains compliant.

@@ -1,5 +1,7 @@
 # Off-chain signal pilot
 
+> **Experimental and frozen.** The official way to trade is [one command](FIRST-SWAP.md), or `runTradingBot` and `runAiAgent` from TypeScript. The ranked signal gateway stays in this repository without new work, and no approval is issued for it.
+
 A trading bot or AI agent can pass a signal to the kit without handling a Solana transaction. The local pilot previews `long` followed by `flat` for one synthetic spot pair. Its output is a simulation with no league ranking impact.
 
 ## Run the local preview

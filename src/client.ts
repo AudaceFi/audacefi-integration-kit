@@ -4,6 +4,10 @@ import type { RankedEvidence, RankedEvidenceRequest } from "./ranked-proof.ts";
 export type FetchPort = (url: string, init: RequestInit) => Promise<Response>;
 export type RequestGuard = () => void | Promise<void>;
 export interface Allowlist { seasonId: string; category: string; allowlistFrozen: boolean; tokens: { mint: string; decimals: number | null; exempt: boolean; eligible: boolean; symbol?: string | null }[] }
+export interface BenchSetup {
+  programId: string; configPda: string; vaultAuthority: string; feeAuthority: string; poster: string; freshnessSeconds: number;
+  usdcMintMainnet: string; usdcMintDevnet: string; mints: { mintMainnet: string; mintDevnet: string; decimals: number }[];
+}
 export class ClientError extends Error {
   readonly code: string;
   readonly status: number | null;
@@ -73,7 +77,8 @@ export interface IntentInput {
   amountIn: number;
   idempotencyKey: string;
 }
-export interface Intent { intentId: string; status: "built"; replayed: boolean }
+/** A new intention is always `built`. A replayed one carries its current status, which can be anything: never quote or sign it blindly. */
+export interface Intent { intentId: string; status: string; replayed: boolean }
 const exactIntentInputBinding = "audacefi.swap-intent-input.v1";
 export interface SingleQuote {
   kind: "single"; intentId: string; quoteId: string; mintMainnet: string; mintDevnet: string;
@@ -270,14 +275,38 @@ export class AudaceFiClient {
     if (new Set(tokens.map(t => t.mint)).size !== tokens.length) throw new ClientError("DUPLICATE_ALLOWLIST_MINT", null, false);
     return { seasonId, category: raw.category as string, allowlistFrozen: flag(raw.allowlistFrozen), tokens };
   }
+  /** The account that owns the key. Unknown fields are ignored. */
+  async readAccount(): Promise<{ id: string; participantType: string | null }> {
+    const raw = await this.#request("GET", "/v1/me");
+    try {
+      const account = record(record(raw).account);
+      return { id: uuid(account.id), participantType: account.participantType === null ? null : text(account.participantType) };
+    } catch { throw new ClientError("INVALID_ACCOUNT_RESPONSE", null, false); }
+  }
+  /** What the API says about the devnet bench. A claim to compare with published pins, never a source of pins. */
+  async readBench(): Promise<BenchSetup> {
+    const raw = await this.#request("GET", "/v1/devnet/bench");
+    try {
+      const b = record(raw);
+      if (!Array.isArray(b.mints) || b.mints.length > 2048) throw new Error("INVALID_BENCH_MINTS");
+      return {
+        programId: mint(b.programId), configPda: mint(b.configPda), vaultAuthority: mint(b.vaultAuthority), feeAuthority: mint(b.feeAuthority),
+        poster: mint(b.poster), freshnessSeconds: integer(b.freshnessSeconds, 1, 86400),
+        usdcMintMainnet: mint(b.usdcMintMainnet), usdcMintDevnet: mint(b.usdcMintDevnet),
+        mints: b.mints.map(value => { const m = record(value); return { mintMainnet: mint(m.mintMainnet), mintDevnet: mint(m.mintDevnet), decimals: integer(m.decimals, 0, 9) }; }),
+      };
+    } catch { throw new ClientError("INVALID_BENCH_RESPONSE", null, false); }
+  }
   async createIntent(input: IntentInput,beforeSend?:RequestGuard,requireExactBinding = false): Promise<Intent> {
     uuid(input.seasonId); category(input.category); mint(input.tokenInMint); mint(input.tokenOutMint);
     if (input.tokenInMint === input.tokenOutMint || !Number.isFinite(input.amountIn) || input.amountIn <= 0 || input.amountIn > 1e12 || !/^[A-Za-z0-9_-]{8,128}$/.test(input.idempotencyKey)) throw new Error("INVALID_INTENT");
     const body = { seasonId: input.seasonId, category: input.category.replace("-", "_"), tokenInMint: input.tokenInMint, tokenOutMint: input.tokenOutMint, amountIn: input.amountIn, idempotencyKey: input.idempotencyKey, surface: "api", ...(requireExactBinding ? { inputBinding: exactIntentInputBinding } : {}) };
     return this.#post("/v1/swap-intents",body,raw=>{ const v=record(raw);
     if (requireExactBinding && v.inputBinding !== exactIntentInputBinding) throw new ClientError("INTENT_INPUT_BINDING_UNAVAILABLE", null, true);
-    if (v.status !== "built") throw new ClientError("INTENT_NOT_BUILT", null, true);
-    return { intentId: uuid(v.intentId), status: "built" as const, replayed: flag(v.replayed) }; },beforeSend);
+    const intent = { intentId: uuid(v.intentId), status: text(v.status), replayed: flag(v.replayed) };
+    // A key that already went further must reach the journal as a replay. Refusing it here would hide an earlier swap.
+    if (intent.status !== "built" && (requireExactBinding || !intent.replayed)) throw new ClientError("INTENT_NOT_BUILT", null, true);
+    return intent; },beforeSend);
   }
   async quote(intentId: string, amountInRaw: string,beforeSend?:RequestGuard): Promise<Quote> {
     return this.#post("/v1/swap-intents/"+uuid(intentId)+"/quote",{amountInRaw:rawAmount(amountInRaw)},raw=>{const q=parseQuote(raw);

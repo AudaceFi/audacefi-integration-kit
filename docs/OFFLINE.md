@@ -28,4 +28,4 @@ No token PnL, price simulation, chain finality or economic performance is inferr
 
 This guide describes only the deterministic offline replay. The separately callable connected client and agent/bot flows are described in [CONNECTING](CONNECTING.md). Importing them does not change the CLI commands, fixture meanings or executionAuthorized:false replay marker. Those markers must never be attached to a real submission result. Tests remain network-denied and inject synthetic transports; an actual connection needs its own explicit caller configuration and authorization.
 
-Reference runtime: [Node24.22.1 official release](https://nodejs.org/en/blog/release/v24.22.1).
+Supported runtimes: Node 22.18 or later in the 22 line, 24 or 26. [Official releases](https://nodejs.org/en/about/previous-releases)

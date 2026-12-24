@@ -1,5 +1,7 @@
 # Forward broker strategy positions from Python
 
+> **Experimental and frozen.** The official way to trade is [one command](FIRST-SWAP.md), or `runTradingBot` and `runAiAgent` from TypeScript. The ranked signal gateway stays in this repository without new work, and no approval is issued for it.
+
 [`broker_position_signals.py`](../examples/broker_position_signals.py) converts a confirmed position transition from Alpaca, MetaTrader 5 or cTrader into one AudaceFi spot signal. Copy it alongside [`signal_http_client.py`](../examples/signal_http_client.py) and [`spot_symbols.py`](../examples/spot_symbols.py) from the same kit version into your bot's directory. From a checkout, you can instead import `examples.broker_position_signals` and `examples.signal_http_client`. The examples use a [local receiver](PYTHON-HTTP.md) on the same trusted host and standard-library code for signal preparation and delivery.
 
 Choose one exact source instrument and one spot symbol from the operator's approved pair. Give each spot position and journal one source instrument. The mapping belongs to the operator. Use your approved `target_bps` for a long. A flat targets the whole AudaceFi spot position.
