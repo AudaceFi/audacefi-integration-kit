@@ -13,6 +13,9 @@ import { benchHarness } from "./bench-harness.ts";
 
 const API_KEY = "synthetic-api-credential", RPC_KEY = "synthetic-query-key-9f2";
 const windows = process.platform === "win32";
+const guide = await readFile(new URL("../docs/FIRST-SWAP.md", import.meta.url), "utf8");
+/** What the command answers when a new key alone is not enough must be explained in the guide. */
+const inGuide = (...names) => { for (const name of names) assert.ok(guide.includes("`" + name + "`"), name + " is missing from the guide"); };
 
 /** The guide's own command on Windows, mode 600 elsewhere. */
 async function restrict(path) {
@@ -51,7 +54,9 @@ async function setup(t, kind = "buy", actor = "trading_bot", league = "crypto-br
   }
   const posts = suffix => h.calls.filter(call => call.method === "POST" && call.path.endsWith(suffix)).length;
   const withArg = (name, value) => { const copy = [...swap]; copy[copy.indexOf(name) + 1] = value; return copy; };
-  return { h, root, wallet, stateDir, swap, run, posts, withArg };
+  /** The guide's way out of a closed directory: another one, and another key. */
+  const elsewhere = key => { const copy = withArg("--key", key); copy[copy.indexOf("--state-dir") + 1] = join(root, "state-2"); return copy; };
+  return { h, root, wallet, stateDir, swap, run, posts, withArg, elsewhere };
 }
 
 for (const actor of ["trading_bot", "ai_agent"]) for (const league of ["degen", "crypto-bro"]) {
@@ -121,9 +126,7 @@ test("a send that never arrived: unknown, proven lost by --check-lost, then a ne
   // Time moved while the command waited: give the next quote a fresh life.
   s.h.quoteWire.expiresAt = new Date(s.h.getNow() + 60_000).toISOString();
   s.h.state.asOf = new Date(s.h.getNow()).toISOString();
-  const argv = s.withArg("--key", "decision-0002");
-  argv[argv.indexOf("--state-dir") + 1] = join(s.root, "state-2");
-  const next = await s.run(argv);
+  const next = await s.run(s.elsewhere("decision-0002"));
   assert.equal(next.code, 0, next.report.code);
 });
 
@@ -134,7 +137,33 @@ test("the server has the swap: --check-lost refuses to call it lost", async t =>
   s.h.setBlockHeight(1001); s.h.controls.blockhashValid = false;
   const { code, report } = await s.run(["--league", "crypto-bro", "--key", "decision-0001", "--state-dir", s.stateDir, "--check-lost"]);
   assert.deepEqual([code, report.code], [20, "THE_SERVER_HAS_IT"]);
+  inGuide(report.code);
+  // Waiting changes nothing, and the answer carries the txid to look up. The same command settles once an RPC sees it.
+  const waiting = await s.run([...s.swap, "--wait", "0"]);
+  assert.deepEqual([waiting.code, waiting.report.code, waiting.report.txid], [20, "NOT_FINAL_YET", report.txid]);
+  assert.match(report.txid, /^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
+  s.h.controls.finalMissing = false;
+  assert.equal((await s.run()).code, 0);
+  assert.equal(s.posts("/submit-durable"), 1);
 });
+
+for (const status of [403, 409, 429, 503]) {
+  test(`HTTP ${status} while the swap is being created: nothing was sent, and only a new directory goes on`, async t => {
+    const s = await setup(t), brief = ({ code, report }) => [code, report.code, report.sent, report.blocked, report.next];
+    const first = await s.run(s.swap, { apiTransport: async (url, init) => new URL(url).pathname === "/v1/swap-intents" ?
+      new Response("{}", { status, headers: { "content-type": "application/json" } }) : s.h.transport(url, init) });
+    assert.deepEqual(brief(first), [10, "HTTP_" + status, false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    // The cause is gone, and this directory still refuses: a new key, then the earlier one.
+    const newKey = await s.run(s.withArg("--key", "decision-0002")), earlier = await s.run();
+    assert.deepEqual(brief(newKey), [10, "UNRESOLVED_OPERATION_RECONCILE", false, true, "SETTLE_THE_EARLIER_KEY_FIRST"]);
+    assert.deepEqual(brief(earlier), [10, "ALREADY_REFUSED", false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
+    assert.equal(s.posts("/submit-durable") + s.posts("/signature"), 0);
+    const next = await s.run(s.elsewhere("decision-0002"));
+    assert.equal(next.code, 0, next.report.code);
+    assert.equal(s.posts("/submit-durable"), 1);
+    inGuide(first.report.code, first.report.next, newKey.report.code, newKey.report.next);
+  });
+}
 
 test("a finalized failure on chain has its own exit code", async t => {
   const s = await setup(t);
@@ -244,26 +273,6 @@ for (const status of ["built", "signed", "confirmed"]) {
   });
 }
 
-for (const status of [403, 409, 429, 503]) {
-  test(`a ${status} on the first write closes the directory, and following next leads to exactly one swap`, async t => {
-    const s = await setup(t);
-    Object.assign(s.h.faults, { rejectPath: "/v1/swap-intents", rejectStatus: status });
-    const refused = await s.run();
-    assert.deepEqual([refused.code, refused.report.code, refused.report.sent, refused.report.blocked, refused.report.next],
-      [10, "HTTP_" + status, false, true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
-    s.h.faults.rejectPath = "";
-    // A caller that ignored `next` is led back to the first key, whose answer names the way out again.
-    const other = await s.run(s.withArg("--key", "decision-0002"));
-    assert.deepEqual([other.code, other.report.code, other.report.next], [10, "UNRESOLVED_OPERATION_RECONCILE", "SETTLE_THE_EARLIER_KEY_FIRST"]);
-    const again = await s.run();
-    assert.deepEqual([again.code, again.report.code, again.report.blocked, again.report.next], [10, "ALREADY_REFUSED", true, "USE_A_NEW_STATE_DIR_AND_A_NEW_KEY"]);
-    const argv = s.withArg("--key", "decision-0002");
-    argv[argv.indexOf("--state-dir") + 1] = join(s.root, "state-2");
-    assert.equal((await s.run(argv)).code, 0);
-    assert.equal(s.posts("/submit-durable"), 1);
-  });
-}
-
 test("an unreadable policy is unknown, never a fresh directory", async t => {
   const s = await setup(t);
   await s.run();
@@ -271,6 +280,33 @@ test("an unreadable policy is unknown, never a fresh directory", async t => {
   const { code, report } = await s.run(s.withArg("--key", "decision-0002"));
   assert.deepEqual([code, report.code, report.sent], [20, "JOURNAL_UNREADABLE", null]);
   assert.equal(s.posts("/v1/swap-intents"), 1);
+});
+
+test("one key in two directories: the second one never settles, the first one has the answer, and a new directory goes on", async t => {
+  const s = await setup(t), known = new Map();
+  // Keys belong to the account: AudaceFi answers a known one with its first intention, whatever the directory.
+  const apiTransport = async (url, init) => {
+    const response = await s.h.transport(url, init);
+    if (new URL(url).pathname !== "/v1/swap-intents") return response;
+    const { idempotencyKey } = JSON.parse(init.body), fresh = await response.json(), replayed = known.has(idempotencyKey);
+    if (!replayed) known.set(idempotencyKey, fresh.intentId);
+    return new Response(JSON.stringify({ ...fresh, intentId: known.get(idempotencyKey), replayed }), { headers: { "content-type": "application/json" } });
+  };
+  const first = await s.run(s.swap, { apiTransport });
+  assert.equal(first.code, 0);
+  const second = await s.run(s.elsewhere("decision-0001"), { apiTransport }), again = await s.run(s.elsewhere("decision-0001"), { apiTransport });
+  assert.deepEqual([second.code, second.report.code, again.code, again.report.code], [20, "REPLAYED_INTENT_RECONCILE", 20, "KEY_KNOWN_FROM_ANOTHER_DIRECTORY"]);
+  // The guide sends the reader to this intention when the first directory is lost.
+  assert.deepEqual([second.report.intentId, again.report.intentId], [first.report.intentId, first.report.intentId]);
+  assert.equal((await s.run(s.swap, { apiTransport })).code, 0, "the first directory still answers for its swap");
+  assert.equal(s.posts("/submit-durable"), 1);
+  const blocked = await s.run(s.elsewhere("decision-0002"), { apiTransport });
+  assert.deepEqual([blocked.code, blocked.report.next], [10, "SETTLE_THE_EARLIER_KEY_FIRST"]);
+  inGuide(second.report.code, again.report.code);
+  const third = s.withArg("--key", "decision-0002");
+  third[third.indexOf("--state-dir") + 1] = join(s.root, "state-3");
+  const next = await s.run(third, { apiTransport });
+  assert.equal(next.code, 0, next.report.code);
 });
 
 test("the example signer reads both key formats and exposes nothing else", async t => {
@@ -313,6 +349,9 @@ test("the example signer refuses a private file that belongs to someone else", {
 test("a Windows access list passes only with this account, SYSTEM and Administrators", () => {
   const me = "S-1-5-21-1-2-3-1001", allow = sid => `(A;;FA;;;${sid})`;
   assert.ok(privateAccessList("D:PAI" + allow(me), me));
+  // The built-in Administrator, the usual account of a rented Windows server, is written "LA" and never by its identifier.
+  assert.ok(privateAccessList("D:PAI" + allow("LA"), "S-1-5-21-1-2-3-500"));
+  assert.equal(privateAccessList("D:PAI" + allow("LA") + allow("LG"), "S-1-5-21-1-2-3-500"), false);
   assert.ok(privateAccessList("D:AI" + allow("SY") + allow("BA") + allow(me) + "(D;;FA;;;WD)", me));
   for (const other of ["WD", "BU", "AU", "S-1-5-21-1-2-3-1002"]) assert.equal(privateAccessList("D:PAI" + allow(me) + allow(other), me), false, other);
   for (const sddl of ["", "D:PAI", "D:NO_ACCESS_CONTROL", "D:(XA;;FA;;;WD;(a==1))", "D:PAI(OA;;FA;;;" + me + ")"]) assert.equal(privateAccessList(sddl, me), false, sddl);

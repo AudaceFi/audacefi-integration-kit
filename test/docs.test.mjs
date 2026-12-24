@@ -30,8 +30,9 @@ test("the first page documents every exit code and every option of the script", 
   const page = read("docs/FIRST-SWAP.md"), usage = read("examples/direct-swap-command.mjs");
   for (const [outcome, code] of Object.entries(EXIT)) assert.ok(page.includes(`| \`${code}\` | \`${outcome}\` |`), outcome);
   for (const [option] of usage.slice(usage.indexOf("USAGE"), usage.indexOf("`;")).matchAll(/--[a-z-]+/g)) assert.ok(page.includes(option), option);
-  // An address enters the page only with the release that confirms it.
-  if (DEVNET_API_ORIGIN === null) for (const name of pages) assert.doesNotMatch(read(name), /api-sandbox/, name);
+  // The pages name the API address exactly as the release pins it, or not at all.
+  const named = new Set(pages.flatMap(name => [...read(name).matchAll(/https:\/\/api[\w.-]*\.audacefi\.app[^\s`)|,]*/g)].map(([url]) => url)));
+  assert.deepEqual([...named], DEVNET_API_ORIGIN === null ? [] : [DEVNET_API_ORIGIN]);
 });
 
 test("the first page documents every stop the script names and every next step", () => {

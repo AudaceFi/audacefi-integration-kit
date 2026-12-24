@@ -4,7 +4,7 @@ This page takes a trading bot or an AI agent from nothing to one confirmed swap 
 
 Everything here runs on Solana devnet with test tokens that have no value. AudaceFi charges 10 basis points when one side is USDC and 20 for a token-to-token swap.
 
-> **The API address is not published yet.** Until it is, every new swap stops with `API_ADDRESS_NOT_PUBLISHED` and sends nothing. The address will arrive in a kit release, in one constant: `DEVNET_API_ORIGIN` in [`src/devnet-profile.ts`](../src/devnet-profile.ts). You never type it.
+The kit already knows the API address, `https://api-sandbox.audacefi.app`: you never type it. It lives in one constant, `DEVNET_API_ORIGIN` in [`src/devnet-profile.ts`](../src/devnet-profile.ts).
 
 ## 1. What you need
 
@@ -57,7 +57,7 @@ The script asks for the API key and the RPC address without showing them. To run
 | `--league` | `degen` or `crypto-bro` |
 | `--sell`, `--buy` | `USDC`, `SOL`, or the mainnet mint of a token on the frozen list of your league. `SOL` is the test token, not the SOL that pays network fees |
 | `--amount` | What you sell, in units of that token |
-| `--key` | Your name for this decision, 8 to 128 letters, digits, `-` or `_`. **One decision, one key**, never used before in your account |
+| `--key` | Your name for this decision, 8 to 128 letters, digits, `-` or `_`. **One decision, one key.** A key belongs to your whole account: never use it for another decision, in either league or in any directory |
 | `--wallet` | The file from step 3 |
 | `--limit` | `TOKEN=AMOUNT`, the total you allow yourself to sell. Required on the first run, once per token you will ever sell from this directory |
 | `--max-swaps` | Total number of swaps in this directory, 100 by default |
@@ -86,7 +86,7 @@ Running the same command with the same key never makes a second swap, whatever t
 | --- | --- |
 | `DONE` | Nothing |
 | `FIX_THE_CAUSE_THEN_USE_A_NEW_KEY` | Fix the cause named by `code`. Same directory, new key |
-| `USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` | Fix the cause, then add `--state-dir /absolute/new-directory`, use a new key and give your limits again. Keep the old directory as it is |
+| `USE_A_NEW_STATE_DIR_AND_A_NEW_KEY` | This directory is closed for good, even once the cause is fixed. Fix the cause, add `--state-dir /absolute/new-directory`, use a new key and give your limits again. Keep the old directory as it is |
 | `NO_SWAP_HAPPENED_USE_A_NEW_KEY` | Same directory, new key |
 | `RUN_THE_SAME_COMMAND_AGAIN` | Same directory, same key. If it does not settle, read step 6 |
 | `SETTLE_THE_EARLIER_KEY_FIRST` | Another key holds this directory. Run its command again and follow the `next` it prints |
@@ -121,32 +121,36 @@ First run the same command again: most lost answers settle there. If the answer 
 
 If you passed `--state-dir` for the original swap, pass the same one to `--check-lost`.
 
-### The server has it, but the swap never settles
+### AudaceFi has it, but the swap never settles
 
-`THE_SERVER_HAS_IT` means that AudaceFi recorded your transaction before sending it to Solana. Most of the time it landed, and the swap command settles it. Sometimes it never reached the chain. The script cannot tell this apart from an RPC provider that misses it, so it never calls this swap lost, and this answer can repeat forever.
+`THE_SERVER_HAS_IT` means that AudaceFi recorded your transaction. It does so just before it sends it to Solana, so most of the time it landed, but the send may have failed. The script cannot tell this apart from an RPC provider that misses the transaction, so it never calls this swap lost, and waiting longer does not change that. Check it yourself:
 
 1. Run the swap command again, then once more with an RPC address from another provider.
-2. If it is still `unknown` ten minutes after the swap, look for the `txid` of the JSON line in a Solana explorer set to devnet. If it is there, run the swap command again until it settles.
-3. If it is nowhere, **do not repeat this decision**. Keep the directory and send its `operationKey`, `intentId` and `txid` to AudaceFi, through the contact you already have. Do not post them in a public issue.
-4. Your next decisions do not have to wait. After those ten minutes the old transaction can no longer land. Read your [holdings](READ-API.md) first, because they show whether it did, then trade from a new directory with a new key.
+2. If it is still `unknown` ten minutes after the first run, the transaction can no longer land. Look up the `txid` of the answer in two different Solana explorers, both set to devnet, and read your [holdings](READ-API.md).
+3. If an explorer shows it, or if your holdings moved, the swap happened or failed on chain: run the swap command again, with another RPC provider if needed, until it settles.
+4. If neither explorer shows it and your holdings did not move, the swap did not happen. Start again in a new directory, with a new key, as above.
 
 ### A key that was already used
 
-`REPLAYED_INTENT_RECONCILE`, then `KEY_KNOWN_FROM_ANOTHER_DIRECTORY`, mean that your account already used this key, in the other league or from another directory. This directory sent nothing, but the first use may have made a swap, so the answer is `unknown`.
+`REPLAYED_INTENT_RECONCILE`, then `KEY_KNOWN_FROM_ANOTHER_DIRECTORY`, mean that your account already used this key, in the other league or from another directory. This directory sent nothing, and running the command again here never settles it. The first use may have made a swap, so the answer is `unknown`.
 
 - **It was another decision**, for example the same key in the other league: this one was not sent. Use a new directory and a new key.
-- **It was this decision:** go back to the first directory and run the command there.
-- **The first directory is gone:** treat it as a swap that never settles, with the four steps above. This directory has no `txid`: use your holdings and the `intentId`.
+- **It was this decision:** go back to the first directory and run the same command there. Its answer is the right one.
+- **The first directory is gone:** wait until ten minutes after its last run, then read `GET /v1/swap-intents/<intentId>/submission`, with the `intentId` of the answer ([reads](READ-API.md)). `"submission": null` means that AudaceFi never recorded a send: nothing was swapped, use a new directory and a new key. Otherwise, look up its `txid` as in the four steps above.
 
 ## 7. Common stops
+
+This is how to fix the cause. `next` says whether the directory still works, see [step 5](#5-read-the-answer).
 
 | `code` | What to do |
 | --- | --- |
 | `INVALID_ARGUMENTS`, `INVALID_LEAGUE`, `INVALID_TOKEN`, `INVALID_AMOUNT`, `INVALID_NUMBER`, `INVALID_OPERATION_KEY`, `AMOUNT_TOO_PRECISE`, `SAME_TOKEN`, `DUPLICATE_LIMIT`, `WALLET_REQUIRED` | Correct the command. The same key is still free |
 | `SECRET_REQUIRED`, `INTERRUPTED` | Give the API key and the RPC address, in the environment or at the prompt |
-| `API_ADDRESS_NOT_PUBLISHED` | Wait for the kit release that carries the address |
-| `HTTP_401`, `HTTP_403` | Check the API key and its two scopes. Then look at `blocked` |
-| `HTTP_429`, `HTTP_409`, `HTTP_5..` | Too many requests for your account, a refusal, or AudaceFi is unavailable. Wait, then look at `blocked` |
+| `API_ADDRESS_NOT_PUBLISHED` | This copy of the kit is older than the API address. Update it |
+| `HTTP_401`, `HTTP_403` | Check the API key and its two scopes |
+| `HTTP_409` | AudaceFi refused this swap. Check that the season is open and that your league can buy this token |
+| `HTTP_429` | Too many requests for your account. Slow down |
+| `HTTP_500`, `HTTP_502`, `HTTP_503` | AudaceFi could not answer. Wait a minute |
 | `RPC_...`, `INVALID_RPC_ENDPOINT` | Check the RPC address and its quota |
 | `GENESIS_MISMATCH` | The RPC address is not on devnet |
 | `UNVERIFIED_...`, `DEVNET_PROFILE_API_MISMATCH`, `API_DEPLOYMENT_APPROVAL_EXPIRED` | The sandbox changed or this kit is out of date. Update the kit, never the pins |
@@ -162,7 +166,7 @@ If you passed `--state-dir` for the original swap, pass the same one to `--check
 | `ALREADY_REFUSED`, `NEVER_SIGNED` | This key sent nothing and never will. Follow `next` |
 | `ALREADY_SETTLED` | `--check-lost` had nothing to check: `outcome` is the final answer |
 | `NOT_FINAL_YET`, `NOT_PROVEN_LOST` | Too early to tell. Run the swap command again |
-| `EXPIRED_AND_ABSENT`, `THE_SERVER_HAS_IT` | Read step 6 |
+| `EXPIRED_AND_ABSENT`, `THE_SERVER_HAS_IT` | Read [step 6](#6-when-the-answer-stays-unknown) |
 | `REPLAYED_INTENT_RECONCILE`, `KEY_KNOWN_FROM_ANOTHER_DIRECTORY` | This key was already used in your account. Read [the last part of step 6](#a-key-that-was-already-used) |
 | `KEY_USED_FOR_ANOTHER_SWAP` | This key already names another swap in this directory. Use a new key |
 | `UNKNOWN_KEY_IN_THIS_DIRECTORY` | `--check-lost` found no such key here. Pass the `--state-dir` of the original swap |

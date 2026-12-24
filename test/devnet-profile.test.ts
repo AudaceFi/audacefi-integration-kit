@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ClientError } from "../src/client.ts";
+import { AudaceFiClient, ClientError } from "../src/client.ts";
 import { SOLANA_DEVNET_GENESIS } from "../src/contract.ts";
 import { DEVNET_API_ORIGIN, DEVNET_RELEASE, openDevnetBench } from "../src/devnet-profile.ts";
 import { runTradingBot } from "../src/operators.ts";
@@ -12,6 +12,9 @@ const DAY = 86_400_000;
 
 test("the published devnet pins are complete, well formed and dated", () => {
   assert.equal(DEVNET_RELEASE.apiOrigin, DEVNET_API_ORIGIN);
+  // A bare HTTPS origin of AudaceFi's own domain: the client refuses to write through anything else.
+  assert.match(DEVNET_API_ORIGIN ?? "", /^https:\/\/[a-z-]+\.audacefi\.app$/);
+  assert.equal(new AudaceFiClient({ origin: DEVNET_API_ORIGIN!, credential: () => "unused", writes: "explicitly-authorized" }).origin, DEVNET_API_ORIGIN);
   assert.equal(DEVNET_RELEASE.expectedGenesis, SOLANA_DEVNET_GENESIS);
   for (const key of ["programId", "programData", "admin", "poster", "usdcMainnet", "usdcDevnet"] as const) decode58(DEVNET_RELEASE[key], 32);
   assert.ok(isCurvePoint(decode58(DEVNET_RELEASE.poster, 32)));
